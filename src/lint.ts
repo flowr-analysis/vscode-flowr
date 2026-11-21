@@ -147,7 +147,8 @@ class LinterService implements vscode.CodeActionProvider<CodeAction> {
 				continue;
 			}
 			for(const finding of findings.results) {
-				if(!('loc' in finding)) {
+				/* a finding about a file as a whole has no location in it */
+				if(!('loc' in finding) || finding.loc === undefined) {
 					continue;
 				}
 				// do not offer quick fixes for findings that belong to sourced/other files
@@ -289,7 +290,8 @@ class LinterService implements vscode.CodeActionProvider<CodeAction> {
 			}
 
 			for(const finding of findings.results) {
-				if(!('loc' in finding)) {
+				/* a finding about a file as a whole has no location in it */
+				if(!('loc' in finding) || finding.loc === undefined) {
 					continue;
 				}
 				// do not show findings that belong to sourced/other files in this document

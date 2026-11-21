@@ -1,3 +1,7 @@
+# Version 0.8.7 (unreleased)
+- Update to flowR 2.17.10, whose dataflow analysis is several times faster on larger scripts
+- Edits continue the analysis of the document instead of starting over: each document keeps its analyzer and hands every new version to flowR's `updateFile`, with flowR's incremental dataflow analysis turned on, so an edit to the last statement or a comment does not analyze the whole script again
+
 # Version 0.8.6 (2026-11-21)
 - Show flowR's new "Interactive Calls" dependency category (`View`, `browser`, ...) and offer its new linting rules (`overwritten-file`, `secret-exfiltration`, `process-state-in-session`, `call-contracts`, `interactive-functions`, and the experimental, disabled by default `code-clones`)
 - Offer flowR's MCP server to the editor's MCP clients on desktop (`vscode-flowr.mcp.enabled`)

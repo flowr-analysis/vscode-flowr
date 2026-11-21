@@ -469,14 +469,19 @@ export function clearAnalyzerCache(): void {
 	analyzerCache.clear();
 }
 
+/** whether the document is analyzed as a file of its own, which a new version of it updates in place, see {@link analyzerEntryForDocument} */
+function analyzedAsFile(document: vscode.TextDocument): boolean {
+	// web workspace files have no 'file' scheme, but R Markdown is only recognized by its file name; plain scripts stay on the text path since a named script there hangs the analysis on library() calls
+	return document.uri.scheme === 'file' || (isWeb() && !document.isUntitled && /\.(rmd|qmd)$/i.test(document.fileName));
+}
+
 function buildAnalyzerForDocument(document: vscode.TextDocument, parser: KnownParser, config: FlowrConfig): Promise<FlowrAnalyzer> {
 	return new FlowrAnalyzerBuilder()
 		.setParser(parser)
 		.setConfig(config)
 		.build()
 		.then(analyzer => {
-			// web workspace files have no 'file' scheme, but R Markdown is only recognized by its file name; plain scripts stay on the text path since a named script there hangs the analysis on library() calls
-			if(document.uri.scheme === 'file' || (isWeb() && !document.isUntitled && /\.(rmd|qmd)$/i.test(document.fileName))) {
+			if(analyzedAsFile(document)) {
 				const file = new FlowrInlineTextFile(document.fileName, document.getText());
 				analyzer.reset();
 				analyzer.addFile(file);
@@ -501,6 +506,15 @@ function analyzerEntryForDocument(document: vscode.TextDocument, parser: KnownPa
 	const cached = analyzerCache.get(key);
 	if(cached && cached.version === document.version && cached.parser === parser && cached.config === config) {
 		// mark as most-recently-used and reuse the analyzer (with its memoized results)
+		analyzerCache.delete(key);
+		analyzerCache.set(key, cached);
+		return cached;
+	}
+	// a new version of a document analyzed as a file only changes its content, which the analyzer takes over so its analysis continues the last one
+	if(cached && cached.parser === parser && cached.config === config && analyzedAsFile(document)) {
+		const text = document.getText();
+		cached.version = document.version;
+		cached.queue = cached.queue.then(async() => (await cached.analyzer).updateFile(document.fileName, text));
 		analyzerCache.delete(key);
 		analyzerCache.set(key, cached);
 		return cached;

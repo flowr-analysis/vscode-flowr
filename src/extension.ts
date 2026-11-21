@@ -479,6 +479,8 @@ function updateFlowrConfig() {
 				}
 			}
 		},
+		/* every edit analyzes the document again, which continues the analysis of its last version */
+		incremental:   { dataflow: { activated: true } },
 		defaultEngine: FlowrInternalSession.getEngineToUse(),
 		engines:       [{
 			type:               FlowrInternalSession.getEngineToUse(),
