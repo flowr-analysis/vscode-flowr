@@ -36,8 +36,9 @@ interface View {
 }
 
 /** the files of a workspace folder that read of each other, each file being one unit as a cell is in a notebook */
-interface ProjectView {
-	readonly folder:   vscode.WorkspaceFolder
+export interface ProjectView {
+	/** the path of the folder */
+	readonly folder:   string
 	readonly facts:    readonly CellFacts[]
 	readonly entry?:   string
 	readonly order?:   readonly CellIndex[]
@@ -88,12 +89,12 @@ async function ask(nb: Notebook, query: Omit<CellOrderQuery, 'type'> = {}) {
 	return answer && { answer, dfi };
 }
 
-function withProject<T>(folder: vscode.WorkspaceFolder, work: (analyzer: FlowrAnalyzer) => Promise<T>): Promise<T | undefined> {
-	return getFlowrSession().then(s => s.withProject?.(folder.uri.fsPath, work));
+function withProject<T>(folder: string, work: (analyzer: FlowrAnalyzer) => Promise<T>): Promise<T | undefined> {
+	return getFlowrSession().then(s => s.withProject?.(folder, work));
 }
 
 /** the cells that ran, in the order they ran, and those edited since */
-function runsOf(nb: Notebook, edited: ReadonlySet<string>): Omit<CellOrderQuery, 'type'> {
+export function runsOf(nb: Pick<Notebook, 'cells'>, edited: ReadonlySet<string>): Omit<CellOrderQuery, 'type'> {
 	const ran = nb.cells.flatMap((c, i) => c.executionSummary?.executionOrder === undefined ? [] : [{ i, order: c.executionSummary.executionOrder }]);
 	return {
 		session: ran.sort((a, b) => a.order - b.order).map(r => r.i),
@@ -121,17 +122,20 @@ export async function cellDiagram(document: vscode.TextDocument, kind: 'graph' |
 /** the mermaid diagram of every file of the workspace folder of the document, also those another file sources: how they read each other, or the orders they run in */
 export async function fileDiagram(document: vscode.TextDocument, kind: 'graph' | 'orders'): Promise<string> {
 	const folder = vscode.workspace.getWorkspaceFolder(document.uri);
-	const diagram = folder && await withProject(folder, async analyzer => {
-		const facts = await analyzeProject(analyzer, true);
-		if(!facts.some(f => f.needs.some(n => !n.soft))) {
-			return undefined;
-		}
-		return kind === 'orders' ? CellOrderMermaid.orders(facts, fileNamer(facts)) : CellOrderMermaid.graph(facts, (await analyzer.dataflow()).graph, fileNamer(facts));
-	});
+	const diagram = folder && await withProject(folder.uri.fsPath, analyzer => projectDiagram(analyzer, kind));
 	if(diagram === undefined) {
 		throw new Error('No file of this workspace folder reads of another (or the flowR engine cannot analyze projects).');
 	}
 	return diagram;
+}
+
+/** the mermaid diagram of every file of the project, `undefined` if no file reads of another */
+export async function projectDiagram(analyzer: FlowrAnalyzer, kind: 'graph' | 'orders'): Promise<string | undefined> {
+	const facts = await analyzeProject(analyzer, true);
+	if(!facts.some(f => f.needs.some(n => !n.soft))) {
+		return undefined;
+	}
+	return kind === 'orders' ? CellOrderMermaid.orders(facts, fileNamer(facts)) : CellOrderMermaid.graph(facts, (await analyzer.dataflow()).graph, fileNamer(facts));
 }
 
 /** the line of the document where a cell starts, 1-based */
@@ -233,6 +237,48 @@ async function split({ nb, answer }: View): Promise<void> {
 const plural = (n: number, noun: string) => `${n} ${noun}${n === 1 ? '' : 's'}`;
 const markdownList = (title: string, lines: readonly string[]) => lines.length > 0 ? `**${title}**\n\n${lines.map(l => `- ${l}`).join('\n')}\n\n` : '';
 
+/** what the status bar says, and its tooltip in markdown */
+export interface StatusText {
+	readonly text:    string
+	readonly tooltip: string
+}
+
+/** the status of the cells of a notebook */
+export function notebookStatus({ answer, texts }: Pick<View, 'answer' | 'texts'>): StatusText {
+	const issues = texts.states.filter(s => s.issue);
+	const order = answer.firstOrder;
+	return {
+		text: (texts.failures.length > 0 ? '$(warning) out of order' : order ? '$(check) runs top to bottom' : '$(warning) cells in a cycle')
+			+ (issues.length > 0 ? `, ${plural(issues.length, 'run')} not reproducible` : texts.hazards.length > 0 ? `, ${plural(texts.hazards.length, 'note')}` : ''),
+		tooltip: markdownList('Wrong order', texts.failures)
+			+ markdownList('Reruns change results', texts.hazards)
+			+ markdownList('Runs that are not reproducible', issues.map(s => `cell ${s.cell + 1}: ${s.reason}`))
+			+ markdownList('Cell details', texts.links)
+			+ (order ? `**Working order:** ${order.map(i => i + 1).join(', ')}` : `**No order lets every cell run:** cells ${answer.cycle?.cells.map(i => i + 1).join(', ')} need each other.`)
+	};
+}
+
+/** the files of the folder, what they read of each other, and the findings of `project-entry-point` */
+export async function projectView(analyzer: FlowrAnalyzer, folder: string): Promise<ProjectView> {
+	/* each file is a unit, also those a main.R sources, to show what each reads of the others */
+	const result = await analyzer.query([{ type: 'cell-order', files: 'every' }, { type: 'linter', rules: ['project-entry-point'] }]);
+	const { cells, entry, firstOrder } = result['cell-order'].results[0];
+	const lint = result.linter.results['project-entry-point'];
+	const findings = lint && !('error' in lint) ? (lint.results as ProjectEntryPointResult[]).filter((f): f is ProjectView['findings'][number] => f.loc !== undefined) : [];
+	return { folder, facts: cells, entry, order: firstOrder, findings };
+}
+
+/** the status of the files of a project, `undefined` if no file reads of another */
+export function projectStatus({ facts, entry, order }: ProjectView): StatusText | undefined {
+	const links = CellOrder.describeLinks(facts, fileNamer(facts));
+	return links.length === 0 ? undefined : {
+		text:    entry ? `$(check) runs via ${baseName(entry)}` : order ? `$(warning) ${plural(facts.length, 'file')}, no main.R` : '$(warning) files in a cycle',
+		tooltip: (entry ? `**${baseName(entry)} says in which order the files run**\n\n` : '**No file says in which order the files run**\n\n')
+			+ (!entry && order ? `**Works as:** ${order.map(fileNamer(facts)).join(' → ')}\n\n` : '')
+			+ markdownList('File details', links)
+	};
+}
+
 class CellOrderService implements vscode.CodeActionProvider {
 	private readonly status = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 50);
 	private readonly diagnostics = vscode.languages.createDiagnosticCollection(Source);
@@ -259,7 +305,7 @@ class CellOrderService implements vscode.CodeActionProvider {
 			output
 		});
 		const forgetProject = (uri: vscode.Uri) => {
-			if(this.project && vscode.workspace.getWorkspaceFolder(uri) === this.project.folder) {
+			if(this.project && vscode.workspace.getWorkspaceFolder(uri)?.uri.fsPath === this.project.folder) {
 				this.project = undefined;
 				this.schedule();
 			}
@@ -333,7 +379,7 @@ class CellOrderService implements vscode.CodeActionProvider {
 			}
 			const view = { nb, answer: found.answer, texts: found.answer.texts };
 			this.views.set(nb.document.uri.toString(), view);
-			this.showStatus(view);
+			this.showText(notebookStatus(view));
 			await this.notes(view);
 			this.itemsChanged.fire();
 		} catch(e) {
@@ -343,21 +389,14 @@ class CellOrderService implements vscode.CodeActionProvider {
 	}
 
 	private async refreshProject(folder: vscode.WorkspaceFolder, ticket: number) {
-		const project = this.project?.folder === folder ? this.project : await withProject(folder, async(analyzer): Promise<ProjectView> => {
-			/* each file is a unit, also those a main.R sources, to show what each reads of the others */
-			const result = await analyzer.query([{ type: 'cell-order', files: 'every' }, { type: 'linter', rules: ['project-entry-point'] }]);
-			const { cells, entry, firstOrder } = result['cell-order'].results[0];
-			const lint = result.linter.results['project-entry-point'];
-			const findings = lint && !('error' in lint) ? (lint.results as ProjectEntryPointResult[]).filter((f): f is ProjectView['findings'][number] => f.loc !== undefined) : [];
-			return { folder, facts: cells, entry, order: firstOrder, findings };
-		});
+		const project = this.project?.folder === folder.uri.fsPath ? this.project : await withProject(folder.uri.fsPath, analyzer => projectView(analyzer, folder.uri.fsPath));
 		if(ticket !== this.ticket) {
 			return;
 		}
 		this.project = project;
 		this.projectDiagnostics.clear();
-		const links = project ? CellOrder.describeLinks(project.facts, fileNamer(project.facts)) : [];
-		if(!project || links.length === 0) {
+		const status = project && projectStatus(project);
+		if(!project || !status) {
 			this.status.hide();
 			return;
 		}
@@ -367,24 +406,12 @@ class CellOrderService implements vscode.CodeActionProvider {
 				this.projectDiagnostics.set(vscode.Uri.file(file), [lintDiagnostic('project-entry-point', finding, finding.loc, rangeToVscodeRange(SourceLocation.getRange(finding.loc)))]);
 			}
 		}
-		const { facts, entry, order } = project;
-		this.status.text = entry ? `$(check) runs via ${baseName(entry)}` : order ? `$(warning) ${plural(facts.length, 'file')}, no main.R` : '$(warning) files in a cycle';
-		this.status.tooltip = new vscode.MarkdownString((entry ? `**${baseName(entry)} says in which order the files run**\n\n` : '**No file says in which order the files run**\n\n')
-			+ (!entry && order ? `**Works as:** ${order.map(fileNamer(facts)).join(' → ')}\n\n` : '')
-			+ markdownList('File details', links));
-		this.status.show();
+		this.showText(status);
 	}
 
-	private showStatus({ answer, texts }: View) {
-		const issues = texts.states.filter(s => s.issue);
-		this.status.text = (texts.failures.length > 0 ? '$(warning) out of order' : answer.firstOrder ? '$(check) runs top to bottom' : '$(warning) cells in a cycle')
-			+ (issues.length > 0 ? `, ${plural(issues.length, 'run')} not reproducible` : texts.hazards.length > 0 ? `, ${plural(texts.hazards.length, 'note')}` : '');
-		const order = answer.firstOrder;
-		this.status.tooltip = new vscode.MarkdownString(markdownList('Wrong order', texts.failures)
-			+ markdownList('Reruns change results', texts.hazards)
-			+ markdownList('Runs that are not reproducible', issues.map(s => `cell ${s.cell + 1}: ${s.reason}`))
-			+ markdownList('Cell details', texts.links)
-			+ (order ? `**Working order:** ${order.map(i => i + 1).join(', ')}` : `**No order lets every cell run:** cells ${answer.cycle?.cells.map(i => i + 1).join(', ')} need each other.`));
+	private showText({ text, tooltip }: StatusText) {
+		this.status.text = text;
+		this.status.tooltip = new vscode.MarkdownString(tooltip);
 		this.status.show();
 	}
 
