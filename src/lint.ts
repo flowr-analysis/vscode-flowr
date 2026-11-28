@@ -5,11 +5,11 @@ import { LintingRules } from '@eagleoutice/flowr/linter/linter-rules';
 import { LintingRuleTag } from '@eagleoutice/flowr/linter/linter-tags';
 import { getConfig, isVerbose, LinterRefresherConfigKeys, Settings } from './settings';
 import type { ConfiguredLintingRule, LintingResult, LintQuickFix } from '@eagleoutice/flowr/linter/linter-format';
-import { ConfigurableRefresher } from './configurable-refresher';
+import { ConfigurableRefresher, RLanguageIds } from './configurable-refresher';
 import type { LinterQueryResult } from '@eagleoutice/flowr/queries/catalog/linter-query/linter-query-format';
 import { rangeToVscodeRange } from './flowr/utils';
 import { flowrScheme } from './doc-provider';
-import { SourceLocation } from '@eagleoutice/flowr/util/range';
+import { SourceLocation, SourceRange } from '@eagleoutice/flowr/util/range';
 
 /** registers the lint commands backed by a {@link LinterService} */
 export function registerLintCommands(context: vscode.ExtensionContext, output: vscode.OutputChannel) {
@@ -102,6 +102,46 @@ export function stripFilePath(message: string, loc: SourceLocation): string {
 	return file ? message.split(`${file}:`).join('') : message;
 }
 
+/** the diagnostic for a finding of a linting rule, with the rule's wiki page as its code */
+export function lintDiagnostic(ruleName: LintingRuleNames, finding: LintingResult, loc: SourceLocation, range: vscode.Range): vscode.Diagnostic {
+	const pageName = ruleName.split('-').map(word => word.charAt(0).toUpperCase() + word.slice(1)).join(' ');
+	const pageUrl = `https://github.com/flowr-analysis/flowr/wiki/[Linting Rule] ${pageName}`;
+	const message = (LintingRules[ruleName].prettyPrint['full'] as (result: LintingRuleResult<LintingRuleNames>, metadata: LintingRuleMetadata<LintingRuleNames>) => string)(finding as LintingRuleResult<LintingRuleNames>, finding as LintingRuleMetadata<LintingRuleNames>);
+	const diag = new vscode.Diagnostic(range, `${ruleName}: ${stripFilePath(message, loc)}`, vscode.DiagnosticSeverity.Warning);
+	diag.code = { value: ruleName, target: vscode.Uri.parse(encodeURI(pageUrl)) };
+	return diag;
+}
+
+/** the quick fixes of a finding as the actions to offer: overlapping fixes are alternatives (like reordering cells with or without their text), disjoint ones the parts of one fix */
+export function fixAlternatives(fixes: readonly LintQuickFix[]): LintQuickFix[][] {
+	const range = (fix: LintQuickFix) => SourceLocation.getRange(fix.loc);
+	return fixes.some((f, i) => fixes.slice(i + 1).some(g => SourceRange.overlap(range(f), range(g)))) ? fixes.map(f => [f]) : [[...fixes]];
+}
+
+/** the edit that carries out the quick fixes in the file each names, creating a file that does not exist yet (like a main.R to add) */
+export function quickFixEdit(document: vscode.TextDocument, fixes: readonly LintQuickFix[]): vscode.WorkspaceEdit {
+	const edit = new vscode.WorkspaceEdit();
+	for(const fix of fixes.toSorted((f1, f2) => SourceLocation.compare(f2.loc, f1.loc))) {
+		const file = SourceLocation.getFile(fix.loc);
+		const uri = file === undefined || isLocInDocument(fix.loc, document) ? document.uri : vscode.Uri.file(file);
+		if(uri !== document.uri) {
+			edit.createFile(uri, { ignoreIfExists: true });
+		}
+		const range = rangeToVscodeRange(SourceLocation.getRange(fix.loc));
+		switch(fix.type) {
+			case 'replace':
+				edit.replace(uri, range, fix.replacement);
+				break;
+			case 'remove':
+				edit.delete(uri, range);
+				break;
+			default:
+				void vscode.window.showWarningMessage(`The quick fix type ${(fix as LintQuickFix).type} is not yet supported by this extension`);
+		}
+	}
+	return edit;
+}
+
 class CodeAction extends vscode.CodeAction {
 
 	public readonly document:   vscode.TextDocument;
@@ -117,7 +157,7 @@ class CodeAction extends vscode.CodeAction {
 class LinterService implements vscode.CodeActionProvider<CodeAction> {
 	private readonly output: vscode.OutputChannel;
 	private readonly diagnosticCollection = vscode.languages.createDiagnosticCollection('flowr-lint');
-	private readonly codeActions = vscode.languages.registerCodeActionsProvider([{ language: 'r' }, { language: 'rmd' }], this, {
+	private readonly codeActions = vscode.languages.registerCodeActionsProvider(RLanguageIds.map(language => ({ language })), this, {
 		providedCodeActionKinds: [vscode.CodeActionKind.QuickFix]
 	});
 	private readonly refresher: ConfigurableRefresher;
@@ -161,7 +201,7 @@ class LinterService implements vscode.CodeActionProvider<CodeAction> {
 				}
 				// only add quick fixes if we overlap the relevant range or selection
 				if([...quickFixes.map(q => q.loc), finding.loc].some(l => rangeToVscodeRange(SourceLocation.getRange(l)).intersection(range))) {
-					ret.push(new CodeAction(document, quickFixes));
+					ret.push(...fixAlternatives(quickFixes).map(fixes => new CodeAction(document, fixes)).filter(a => !ret.some(r => r.title === a.title)));
 				}
 			}
 		}
@@ -169,20 +209,7 @@ class LinterService implements vscode.CodeActionProvider<CodeAction> {
 	}
 
 	resolveCodeAction(codeAction: CodeAction, _token: vscode.CancellationToken): vscode.ProviderResult<CodeAction> {
-		codeAction.edit = new vscode.WorkspaceEdit();
-		for(const fix of codeAction.quickFixes.sort((f1, f2) => SourceLocation.compare(f2.loc, f1.loc))) {
-			const range = rangeToVscodeRange(SourceLocation.getRange(fix.loc));
-			switch(fix.type) {
-				case 'replace':
-					codeAction.edit.replace(codeAction.document.uri, range, fix.replacement);
-					break;
-				case 'remove':
-					codeAction.edit.delete(codeAction.document.uri, range);
-					break;
-				default:
-					vscode.window.showWarningMessage(`The quick fix type ${(fix as LintQuickFix).type} is not yet supported by this extension`);
-			}
-		}
+		codeAction.edit = quickFixEdit(codeAction.document, codeAction.quickFixes);
 		return codeAction;
 	}
 
@@ -280,8 +307,6 @@ class LinterService implements vscode.CodeActionProvider<CodeAction> {
 				this.output.appendLine(`[Lint] Rule ${ruleName} failed: ${String((findings.error as Error)?.message ?? findings.error)}`);
 				continue;
 			}
-			const rule = LintingRules[ruleName as LintingRuleNames];
-
 			if(findings.results.length > 0) {
 				perRuleCounts.push(`${ruleName}: ${findings.results.length}`);
 			}
@@ -299,22 +324,8 @@ class LinterService implements vscode.CodeActionProvider<CodeAction> {
 					continue;
 				}
 				const range = rangeToVscodeRange(SourceLocation.getRange(finding.loc));
-				const pageName = ruleName.split('-').map(word => word.charAt(0).toUpperCase() + word.slice(1)).join(' ');
-				const pageUrl = `https://github.com/flowr-analysis/flowr/wiki/[Linting Rule] ${pageName}`;
-				const message = (rule.prettyPrint['full'] as (result: LintingRuleResult<LintingRuleNames>, metadata: LintingRuleMetadata<LintingRuleNames>) => string)(
-					finding as LintingRuleResult<LintingRuleNames>,
-					finding as LintingRuleMetadata<LintingRuleNames>
-				);
-				const diag = new vscode.Diagnostic(
-					range,
-					`${ruleName}: ${stripFilePath(message, finding.loc)}`,
-					vscode.DiagnosticSeverity.Warning
-				);
+				const diag = lintDiagnostic(ruleName as LintingRuleNames, finding, finding.loc, range);
 				diag.source = this.diagnosticCollection.name;
-				diag.code = {
-					value:  ruleName,
-					target: vscode.Uri.parse(encodeURI(pageUrl))
-				};
 				diagnostics.push(diag);
 			}
 		}

@@ -57,7 +57,7 @@ export const enum RefreshType {
 /**
  * Document Language ids that the refresher will trigger on
  */
-const TriggerOnLanguageIds = ['r', 'rmd'];
+export const RLanguageIds = ['r', 'rmd', 'quarto', 'qmd', 'rsweave'];
 
 /**
  * Runs a callback based on a configurable refresh policy.
@@ -278,5 +278,5 @@ function isChangeRelevant(e: vscode.TextDocumentChangeEvent): boolean {
 
 /** whether the document is an R-family language document (type guard) */
 export function isRTypeLanguage(doc?: vscode.TextDocument): doc is vscode.TextDocument {
-	return !!doc && TriggerOnLanguageIds.includes(doc.languageId);
+	return !!doc && RLanguageIds.includes(doc.languageId);
 }

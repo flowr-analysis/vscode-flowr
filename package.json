@@ -928,7 +928,10 @@
               "process-state-in-session",
               "code-clones",
               "call-contracts",
-              "interactive-functions"
+              "interactive-functions",
+              "notebook-cell-order",
+              "autoload-files",
+              "project-entry-point"
             ],
             "enumDescriptions": [
               "Marks deprecated functions that should not be used anymore.",
@@ -977,7 +980,10 @@
               "Finds per-session Shiny code changing state all sessions share: globals, options, environment variables, the working directory, namespaces, top-level reactive values, shared caches (memoise, bindCache, cachem) whose key misses session values, and resource paths.",
               "Finds duplicated code (code clones) with a configurable selection of AST, token, and fingerprint based algorithms.",
               "Finds calls that hand a function a value its contract rules out, or leave out an argument it needs, so they fail whenever they run.",
-              "Finds calls that only do their job in an interactive session, such as `View`, `edit`, `browser`, or `debug`, left in a script, where `Rscript` skips or stops at them. A call in the branch an `interactive()` check takes is fine, one within a function is uncertain, as the function may only be meant for interactive use."
+              "Finds calls that only do their job in an interactive session, such as `View`, `edit`, `browser`, or `debug`, left in a script, where `Rscript` skips or stops at them. A call in the branch an `interactive()` check takes is fine, one within a function is uncertain, as the function may only be meant for interactive use.",
+              "Finds notebook cells that read what only a cell further down provides, so the notebook fails or behaves differently when run top to bottom. Offers to reorder the cells (with or without the text above each), or to split a cell when cells need each other in a cycle.",
+              "Finds code in a project that runs automatically through autoload files like `.Rprofile`.",
+              "Finds projects whose scripts read what other scripts define but that have no entry file (such as a `main.R`, a makefile, or `_targets.R`) that runs them in an order that works. Offers to add a `main.R` that sources them in one."
             ]
           },
           "default": [
@@ -1022,7 +1028,10 @@
             "secret-exfiltration",
             "process-state-in-session",
             "call-contracts",
-            "interactive-functions"
+            "interactive-functions",
+            "notebook-cell-order",
+            "autoload-files",
+            "project-entry-point"
           ],
           "markdownDescription": "The names of the linting rules that should be enabled. See [the wiki](https://github.com/flowr-analysis/flowr/wiki/Linter#linting-rules) for a list of linting rules and their identifiers. By default, all rules except `code-clones` (experimental), `naming-convention`, `roxygen-arguments`, `syntactically-valid` and `true-false-abbreviation` are enabled. The rules ported from `R CMD check` (and `software-has-license`/`software-has-tests`) only run on files inside an R package. An empty array causes _all_ linting rules (including those five) to be enabled."
         },
