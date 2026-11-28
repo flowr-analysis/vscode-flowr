@@ -1,6 +1,6 @@
 import * as vscode from 'vscode';
 import { getFlowrSession, registerCommand } from './extension';
-import { analyzeProject, CellOrder, type CellFacts, type CellIndex, projectEntry } from '@eagleoutice/flowr/notebook/cell-order';
+import { analyzeProject, CellOrder, type CellFacts, type CellIndex } from '@eagleoutice/flowr/notebook/cell-order';
 import { applySplit } from '@eagleoutice/flowr/notebook/cell-split';
 import { CellOrderMermaid } from '@eagleoutice/flowr/notebook/cell-order-mermaid';
 import type { CellOrderAnswer, CellOrderQuery, CellOrderTexts } from '@eagleoutice/flowr/queries/catalog/cell-order-query/cell-order-query-format';
@@ -9,8 +9,9 @@ import type { FlowrAnalyzer } from '@eagleoutice/flowr/project/flowr-analyzer';
 import { SourceLocation, type SourceRange } from '@eagleoutice/flowr/util/range';
 import { ConfigurableRefresher, isRTypeLanguage } from './configurable-refresher';
 import { getConfig, LinterRefresherConfigKeys, Settings } from './settings';
-import { fixAlternatives, isLocInDocument, lintDiagnostic, quickFixEdit } from './lint';
+import { isLocInDocument, lintDiagnostic, quickFixEdit } from './lint';
 import { rangeToVscodeRange } from './flowr/utils';
+import { LintQuickFix } from '@eagleoutice/flowr/linter/linter-format';
 
 const CellScheme = 'vscode-notebook-cell';
 const NotebookFile = /\.(rmd|qmd|rnw)$/i;
@@ -343,10 +344,12 @@ class CellOrderService implements vscode.CodeActionProvider {
 
 	private async refreshProject(folder: vscode.WorkspaceFolder, ticket: number) {
 		const project = this.project?.folder === folder ? this.project : await withProject(folder, async(analyzer): Promise<ProjectView> => {
-			const facts = await analyzeProject(analyzer, true);
-			const lint = (await analyzer.query([{ type: 'linter', rules: ['project-entry-point'] }])).linter.results['project-entry-point'];
+			/* each file is a unit, also those a main.R sources, to show what each reads of the others */
+			const result = await analyzer.query([{ type: 'cell-order', files: 'every' }, { type: 'linter', rules: ['project-entry-point'] }]);
+			const { cells, entry, firstOrder } = result['cell-order'].results[0];
+			const lint = result.linter.results['project-entry-point'];
 			const findings = lint && !('error' in lint) ? (lint.results as ProjectEntryPointResult[]).filter((f): f is ProjectView['findings'][number] => f.loc !== undefined) : [];
-			return { folder, facts, entry: projectEntry(analyzer), order: CellOrder.firstOrder(facts), findings };
+			return { folder, facts: cells, entry, order: firstOrder, findings };
 		});
 		if(ticket !== this.ticket) {
 			return;
@@ -427,7 +430,7 @@ class CellOrderService implements vscode.CodeActionProvider {
 		const view = this.views.get(notebookOf(document)?.document.uri.toString() ?? '');
 		const lint = document.uri.scheme === CellScheme && context.diagnostics.some(d => d.source === Source && d.severity === vscode.DiagnosticSeverity.Warning);
 		return [
-			...project.flatMap(f => fixAlternatives(f.quickFix ?? []).map(fixes => action(fixes.map(q => q.description).join(', '), '', quickFixEdit(document, fixes)))),
+			...project.flatMap(f => LintQuickFix.choices(f).map(fixes => action(fixes.map(q => q.description).join(', '), '', quickFixEdit(document, fixes)))),
 			...lint && view?.answer.firstOrder ? [action('Reorder the cells to run top to bottom', Reorder)] : [],
 			...lint && view?.answer.cycle?.split ? [action('The cells need each other: move a statement into a cell of its own', Split)] : []
 		];
