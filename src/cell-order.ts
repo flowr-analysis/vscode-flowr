@@ -235,6 +235,8 @@ async function split({ nb, answer }: View): Promise<void> {
 }
 
 const plural = (n: number, noun: string) => `${n} ${noun}${n === 1 ? '' : 's'}`;
+/** why no order runs every cell: the cells in a cycle, if they are why, else what the failures say */
+const noOrder = ({ cycle }: CellOrderAnswer) => `No order lets every cell run${cycle ? `: cells ${cycle.cells.map(i => i + 1).join(', ')} need each other` : ''}`;
 const markdownList = (title: string, lines: readonly string[]) => lines.length > 0 ? `**${title}**\n\n${lines.map(l => `- ${l}`).join('\n')}\n\n` : '';
 
 /** what the status bar says, and its tooltip in markdown */
@@ -254,7 +256,7 @@ export function notebookStatus({ answer, texts }: Pick<View, 'answer' | 'texts'>
 			+ markdownList('Reruns change results', texts.hazards)
 			+ markdownList('Runs that are not reproducible', issues.map(s => `cell ${s.cell + 1}: ${s.reason}`))
 			+ markdownList('Cell details', texts.links)
-			+ (order ? `**Working order:** ${order.map(i => i + 1).join(', ')}` : `**No order lets every cell run:** cells ${answer.cycle?.cells.map(i => i + 1).join(', ')} need each other.`)
+			+ (order ? `**Working order:** ${order.map(i => i + 1).join(', ')}` : `**${noOrder(answer)}.**`)
 	};
 }
 
@@ -488,7 +490,7 @@ class CellOrderService implements vscode.CodeActionProvider {
 			...section('Runs that are not reproducible', texts.states.filter(s => s.issue).map(s => ({ label: `cell ${s.cell + 1}: ${s.label}`, detail: s.reason, cell: s.cell }))),
 			...section('Cell details', texts.links.map(label => ({ label }))),
 			...section('Working order', order ? [{ label: `Cells ${order.map(i => i + 1).join(', ')}` }, ...reorders]
-				: [{ label: `No order lets every cell run: cells ${answer.cycle?.cells.map(i => i + 1).join(', ')} need each other` }, ...answer.cycle?.split ? [{ label: '$(split-horizontal) Move a statement into a cell of its own', run: () => split(view) }] : []])
+				: [{ label: noOrder(answer) }, ...answer.cycle?.split ? [{ label: '$(split-horizontal) Move a statement into a cell of its own', run: () => split(view) }] : []])
 		];
 		const picked = await vscode.window.showQuickPick(items, { title: 'flowR: Cell Order', placeHolder: this.status.text });
 		if(picked?.run) {
