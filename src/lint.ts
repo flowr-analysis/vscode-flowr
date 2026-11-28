@@ -4,12 +4,12 @@ import type { LintingRuleConfig, LintingRuleMetadata, LintingRuleNames, LintingR
 import { LintingRules } from '@eagleoutice/flowr/linter/linter-rules';
 import { LintingRuleTag } from '@eagleoutice/flowr/linter/linter-tags';
 import { getConfig, isVerbose, LinterRefresherConfigKeys, Settings } from './settings';
-import type { ConfiguredLintingRule, LintingResult, LintQuickFix } from '@eagleoutice/flowr/linter/linter-format';
+import { type ConfiguredLintingRule, type LintingResult, LintQuickFix } from '@eagleoutice/flowr/linter/linter-format';
 import { ConfigurableRefresher, RLanguageIds } from './configurable-refresher';
 import type { LinterQueryResult } from '@eagleoutice/flowr/queries/catalog/linter-query/linter-query-format';
 import { rangeToVscodeRange } from './flowr/utils';
 import { flowrScheme } from './doc-provider';
-import { SourceLocation, SourceRange } from '@eagleoutice/flowr/util/range';
+import { SourceLocation } from '@eagleoutice/flowr/util/range';
 
 /** registers the lint commands backed by a {@link LinterService} */
 export function registerLintCommands(context: vscode.ExtensionContext, output: vscode.OutputChannel) {
@@ -112,12 +112,6 @@ export function lintDiagnostic(ruleName: LintingRuleNames, finding: LintingResul
 	return diag;
 }
 
-/** the quick fixes of a finding as the actions to offer: overlapping fixes are alternatives (like reordering cells with or without their text), disjoint ones the parts of one fix */
-export function fixAlternatives(fixes: readonly LintQuickFix[]): LintQuickFix[][] {
-	const range = (fix: LintQuickFix) => SourceLocation.getRange(fix.loc);
-	return fixes.some((f, i) => fixes.slice(i + 1).some(g => SourceRange.overlap(range(f), range(g)))) ? fixes.map(f => [f]) : [[...fixes]];
-}
-
 /** the edit that carries out the quick fixes in the file each names, creating a file that does not exist yet (like a main.R to add) */
 export function quickFixEdit(document: vscode.TextDocument, fixes: readonly LintQuickFix[]): vscode.WorkspaceEdit {
 	const edit = new vscode.WorkspaceEdit();
@@ -145,9 +139,9 @@ export function quickFixEdit(document: vscode.TextDocument, fixes: readonly Lint
 class CodeAction extends vscode.CodeAction {
 
 	public readonly document:   vscode.TextDocument;
-	public readonly quickFixes: LintQuickFix[];
+	public readonly quickFixes: readonly LintQuickFix[];
 
-	constructor(document: vscode.TextDocument, quickFixes: LintQuickFix[]) {
+	constructor(document: vscode.TextDocument, quickFixes: readonly LintQuickFix[]) {
 		super([...new Set<string>(quickFixes.map(q => q.description))].join(', '), vscode.CodeActionKind.QuickFix);
 		this.document = document;
 		this.quickFixes = quickFixes;
@@ -195,13 +189,10 @@ class LinterService implements vscode.CodeActionProvider<CodeAction> {
 				if(!isLocInDocument(finding.loc, document)) {
 					continue;
 				}
-				const quickFixes = (finding as LintingResult).quickFix;
-				if(!quickFixes?.length) {
-					continue;
-				}
+				const choices = LintQuickFix.choices(finding as LintingResult);
 				// only add quick fixes if we overlap the relevant range or selection
-				if([...quickFixes.map(q => q.loc), finding.loc].some(l => rangeToVscodeRange(SourceLocation.getRange(l)).intersection(range))) {
-					ret.push(...fixAlternatives(quickFixes).map(fixes => new CodeAction(document, fixes)).filter(a => !ret.some(r => r.title === a.title)));
+				if([...choices.flat().map(q => q.loc), finding.loc].some(l => rangeToVscodeRange(SourceLocation.getRange(l)).intersection(range))) {
+					ret.push(...choices.map(fixes => new CodeAction(document, fixes)).filter(a => !ret.some(r => r.title === a.title)));
 				}
 			}
 		}
