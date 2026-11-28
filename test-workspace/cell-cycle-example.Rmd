@@ -1,0 +1,12 @@
+---
+title: cells in a cycle
+---
+
+```{r first}
+y <- x + 1
+z <- 2
+```
+
+```{r second}
+x <- z
+```

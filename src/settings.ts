@@ -80,6 +80,8 @@ export enum Settings {
 	LinterUpdateInterval = 'linter.updateInterval',
 	LinterAdaptiveBreak = 'linter.adaptiveCharacterLimit',
 
+	CellOrderEnabled = 'cellOrder.enabled',
+
 	ValuesOnHover = 'values.hover',
 	ValuesHoverResolve = 'values.hover.resolve',
 	ValuesHoverDataFrames = 'values.hover.dataFrames',

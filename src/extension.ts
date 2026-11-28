@@ -16,6 +16,7 @@ import type { BuiltInDefinitions } from '@eagleoutice/flowr/dataflow/environment
 import type { MergeableRecord } from '@eagleoutice/flowr/util/objects';
 import { deepMergeObject } from '@eagleoutice/flowr/util/objects';
 import { registerLintCommands } from './lint';
+import { registerCellOrder } from './cell-order';
 import { registerLineCategories } from './line-categories';
 import { registerSearch } from './search';
 import { registerRemovalSlice } from './removal-slice';
@@ -61,6 +62,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<FlowrE
 	registerDiagramCommands(context, outputChannel);
 	registerSliceCommands(context, outputChannel);
 	registerLintCommands(context, outputChannel);
+	registerCellOrder(context, outputChannel);
 	registerLineCategories(context, outputChannel);
 	registerSearch(context, outputChannel);
 	registerRemovalSlice(context);

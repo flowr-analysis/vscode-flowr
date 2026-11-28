@@ -260,6 +260,50 @@
         "category": "flowR"
       },
       {
+        "command": "vscode-flowr.cell-graph",
+        "title": "Show Cell Dependency Graph",
+        "icon": "$(graph)",
+        "category": "flowR"
+      },
+      {
+        "command": "vscode-flowr.cell-orders",
+        "title": "Show Cell Order Tree",
+        "icon": "$(type-hierarchy)",
+        "category": "flowR"
+      },
+      {
+        "command": "vscode-flowr.file-graph",
+        "title": "Show File Dependency Graph",
+        "icon": "$(graph)",
+        "category": "flowR"
+      },
+      {
+        "command": "vscode-flowr.file-orders",
+        "title": "Show File Order Tree",
+        "icon": "$(type-hierarchy)",
+        "category": "flowR"
+      },
+      {
+        "command": "vscode-flowr.cellOrder.split",
+        "title": "Split a Cell to Break a Cycle of Cells",
+        "category": "flowR"
+      },
+      {
+        "command": "vscode-flowr.cellOrder.show",
+        "title": "Show Cell Order Details",
+        "category": "flowR"
+      },
+      {
+        "command": "vscode-flowr.cellOrder.affected",
+        "title": "Show Cells Affected by This Cell",
+        "category": "flowR"
+      },
+      {
+        "command": "vscode-flowr.cellOrder.reorder",
+        "title": "Reorder Cells to Run Top to Bottom",
+        "category": "flowR"
+      },
+      {
         "command": "vscode-flowr.slice.cursor",
         "title": "Show Relevant Code for Cursor Position Once (Backward Slice)",
         "icon": "$(search)",
@@ -876,6 +920,11 @@
             "interactive"
           ],
           "markdownDescription": "When using the dependency view, which dependency categories should be detected. Can also be toggled by right-clicking on a category in the dependency view itself."
+        },
+        "vscode-flowr.cellOrder.enabled": {
+          "type": "boolean",
+          "default": true,
+          "markdownDescription": "Show whether the cells of a notebook (R Markdown, Quarto, Sweave, Jupyter, or `# %%` cells) run top to bottom in the status bar, and for Jupyter notebooks which cells are stale, edited, or out of order. For a script in a workspace whose files read of each other, show whether a file such as `main.R` runs them in order."
         },
         "vscode-flowr.linter.enabledRules": {
           "type": "array",

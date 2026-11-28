@@ -396,6 +396,16 @@ export class FlowrInternalSession implements FlowrSession {
 		};
 	}
 
+	/** runs `work` on a fresh analyzer of the project in `folder`, with the files flowR finds there on disk */
+	public async withProject<T>(folder: string, work: (analyzer: FlowrAnalyzer) => Promise<T>): Promise<T | undefined> {
+		if(!this.parser || isWeb()) {
+			return undefined;
+		}
+		const analyzer = await new FlowrAnalyzerBuilder().setParser(this.parser).setConfig(VSCodeFlowrConfiguration).build();
+		analyzer.addRequest({ request: 'project', content: folder });
+		return work(analyzer);
+	}
+
 	public async retrieveQuery<T extends SupportedQueryTypes>(document: vscode.TextDocument, query: Queries<T>): Promise<{ result: QueryResults<T>, hasError: boolean, dfi?: DataflowInformation, ast?: NormalizedAst }> {
 		if(!this.parser) {
 			throw new Error('No parser available');

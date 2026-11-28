@@ -1,0 +1,529 @@
+import * as vscode from 'vscode';
+import { getFlowrSession, registerCommand } from './extension';
+import { analyzeProject, CellOrder, type CellFacts, type CellIndex, projectEntry } from '@eagleoutice/flowr/notebook/cell-order';
+import { applySplit } from '@eagleoutice/flowr/notebook/cell-split';
+import { CellOrderMermaid } from '@eagleoutice/flowr/notebook/cell-order-mermaid';
+import type { CellOrderAnswer, CellOrderQuery, CellOrderTexts } from '@eagleoutice/flowr/queries/catalog/cell-order-query/cell-order-query-format';
+import type { ProjectEntryPointResult } from '@eagleoutice/flowr/linter/rules/project-entry-point';
+import type { FlowrAnalyzer } from '@eagleoutice/flowr/project/flowr-analyzer';
+import { SourceLocation, type SourceRange } from '@eagleoutice/flowr/util/range';
+import { ConfigurableRefresher, isRTypeLanguage } from './configurable-refresher';
+import { getConfig, LinterRefresherConfigKeys, Settings } from './settings';
+import { fixAlternatives, isLocInDocument, lintDiagnostic, quickFixEdit } from './lint';
+import { rangeToVscodeRange } from './flowr/utils';
+
+const CellScheme = 'vscode-notebook-cell';
+const NotebookFile = /\.(rmd|qmd|rnw)$/i;
+const ScriptCell = /^#\s?%%/m;
+const Source = 'flowr-cell-order';
+const Reorder = 'vscode-flowr.cellOrder.reorder';
+const Split = 'vscode-flowr.cellOrder.split';
+
+/** a document or VS Code notebook whose cells depend on each other */
+interface Notebook {
+	/** what flowR analyzes: the document, or the notebook as the text of its file */
+	readonly document:  vscode.TextDocument
+	readonly notebook?: vscode.NotebookDocument
+	/** the cells flowR sees (the code cells that are not blank), by their number in the answer */
+	readonly cells:     readonly vscode.NotebookCell[]
+}
+
+interface View {
+	readonly nb:     Notebook
+	readonly answer: CellOrderAnswer
+	readonly texts:  CellOrderTexts
+}
+
+/** the files of a workspace folder that read of each other, each file being one unit as a cell is in a notebook */
+interface ProjectView {
+	readonly folder:   vscode.WorkspaceFolder
+	readonly facts:    readonly CellFacts[]
+	readonly entry?:   string
+	readonly order?:   readonly CellIndex[]
+	/** the findings of `project-entry-point`, each with its place */
+	readonly findings: readonly (ProjectEntryPointResult & { readonly loc: SourceLocation })[]
+}
+
+function fromNotebook(notebook: vscode.NotebookDocument): Notebook | undefined {
+	const code = notebook.getCells().filter(c => c.kind === vscode.NotebookCellKind.Code);
+	if(notebook.uri.scheme !== 'file' || code.length === 0 || !code.every(c => c.document.languageId === 'r')) {
+		return undefined;
+	}
+	const json = JSON.stringify({
+		cells:          notebook.getCells().map(c => ({ cell_type: c.kind === vscode.NotebookCellKind.Code ? 'code' : 'markdown', source: c.document.getText() })),
+		metadata:       {},
+		nbformat:       4,
+		nbformat_minor: 5
+	});
+	const document = { uri: notebook.uri, fileName: notebook.uri.fsPath, version: notebook.version, languageId: 'json', isUntitled: false, getText: () => json } as unknown as vscode.TextDocument;
+	return { document, notebook, cells: code.filter(c => c.document.getText().trim() !== '') };
+}
+
+function notebookOf(document: vscode.TextDocument | undefined): Notebook | undefined {
+	if(!document) {
+		return undefined;
+	} else if(document.uri.scheme === CellScheme) {
+		const notebook = vscode.workspace.notebookDocuments.find(n => n.getCells().some(c => c.document === document));
+		return notebook && fromNotebook(notebook);
+	}
+	return NotebookFile.test(document.fileName) || (document.languageId === 'r' && ScriptCell.test(document.getText())) ? { document, cells: [] } : undefined;
+}
+
+function activeNotebook(): Notebook | undefined {
+	const editor = vscode.window.activeNotebookEditor;
+	return notebookOf(vscode.window.activeTextEditor?.document) ?? (editor && fromNotebook(editor.notebook));
+}
+
+/** the folder of the active R script that is no notebook, whose files may read of each other */
+function activeProject(): vscode.WorkspaceFolder | undefined {
+	const document = vscode.window.activeTextEditor?.document;
+	return document?.uri.scheme === 'file' && isRTypeLanguage(document) && !notebookOf(document) ? vscode.workspace.getWorkspaceFolder(document.uri) : undefined;
+}
+
+async function ask(nb: Notebook, query: Omit<CellOrderQuery, 'type'> = {}) {
+	/* with names, flowR words the answer as well, calling each cell by its number */
+	const { result, dfi } = await (await getFlowrSession()).retrieveQuery(nb.document, [{ type: 'cell-order', names: [], ...query }]);
+	const answer = result['cell-order']?.results[0];
+	return answer && { answer, dfi };
+}
+
+function withProject<T>(folder: vscode.WorkspaceFolder, work: (analyzer: FlowrAnalyzer) => Promise<T>): Promise<T | undefined> {
+	return getFlowrSession().then(s => s.withProject?.(folder.uri.fsPath, work));
+}
+
+/** the cells that ran, in the order they ran, and those edited since */
+function runsOf(nb: Notebook, edited: ReadonlySet<string>): Omit<CellOrderQuery, 'type'> {
+	const ran = nb.cells.flatMap((c, i) => c.executionSummary?.executionOrder === undefined ? [] : [{ i, order: c.executionSummary.executionOrder }]);
+	return {
+		session: ran.sort((a, b) => a.order - b.order).map(r => r.i),
+		edited:  nb.cells.flatMap((c, i) => edited.has(c.document.uri.toString()) ? [i] : [])
+	};
+}
+
+const baseName = (path: string | undefined) => path?.split(/[\\/]/).pop() ?? '?';
+const fileNamer = (facts: readonly CellFacts[]) => (i: CellIndex) => baseName(facts[i].cell.file);
+
+/** the mermaid diagram of the cells of the document: how they read each other, or the orders they run in */
+export async function cellDiagram(document: vscode.TextDocument, kind: 'graph' | 'orders'): Promise<string> {
+	const nb = notebookOf(document);
+	const found = nb && await ask(nb);
+	if(!found || found.answer.cells.length === 0) {
+		throw new Error('This file has no notebook cells (R Markdown and Quarto chunks, Sweave chunks, `# %%` cells, or the code cells of a notebook).');
+	} else if(kind === 'orders') {
+		return CellOrderMermaid.orders(found.answer.cells);
+	} else if(!found.dfi) {
+		throw new Error('The cell graph needs the internal flowR engine, not a server.');
+	}
+	return CellOrderMermaid.graph(found.answer.cells, found.dfi.graph);
+}
+
+/** the mermaid diagram of every file of the workspace folder of the document, also those another file sources: how they read each other, or the orders they run in */
+export async function fileDiagram(document: vscode.TextDocument, kind: 'graph' | 'orders'): Promise<string> {
+	const folder = vscode.workspace.getWorkspaceFolder(document.uri);
+	const diagram = folder && await withProject(folder, async analyzer => {
+		const facts = await analyzeProject(analyzer, true);
+		if(!facts.some(f => f.needs.some(n => !n.soft))) {
+			return undefined;
+		}
+		return kind === 'orders' ? CellOrderMermaid.orders(facts, fileNamer(facts)) : CellOrderMermaid.graph(facts, (await analyzer.dataflow()).graph, fileNamer(facts));
+	});
+	if(diagram === undefined) {
+		throw new Error('No file of this workspace folder reads of another (or the flowR engine cannot analyze projects).');
+	}
+	return diagram;
+}
+
+/** the line of the document where a cell starts, 1-based */
+const startLine = (facts: CellFacts) => facts.cell.head ?? facts.cell.from;
+
+/** where a range of what flowR analyzed is in the editor: in the cell of a notebook, or in the document */
+function placeOf(nb: Notebook, facts: readonly CellFacts[], cell: CellIndex, [sl, sc, el, ec]: SourceRange): { readonly uri: vscode.Uri, readonly range: vscode.Range } | undefined {
+	const target = nb.notebook ? nb.cells[cell] : undefined;
+	const from = target ? facts[cell].cell.from : 1;
+	return nb.notebook && !target ? undefined : { uri: target?.document.uri ?? nb.document.uri, range: rangeToVscodeRange([sl - from + 1, sc, el - from + 1, ec]) };
+}
+
+function reveal(nb: Notebook, cell: CellIndex, facts: readonly CellFacts[]) {
+	const target = nb.cells[cell];
+	if(target) {
+		const editor = vscode.window.visibleNotebookEditors.find(e => e.notebook === nb.notebook);
+		const range = new vscode.NotebookRange(target.index, target.index + 1);
+		if(editor) {
+			editor.selection = range;
+			editor.revealRange(range, vscode.NotebookEditorRevealType.InCenterIfOutsideViewport);
+		}
+	} else {
+		const at = new vscode.Position(startLine(facts[cell]) - 1, 0);
+		void vscode.window.showTextDocument(nb.document, { selection: new vscode.Range(at, at) });
+	}
+}
+
+function cellData(cell: vscode.NotebookCell, text = cell.document.getText()): vscode.NotebookCellData {
+	const data = new vscode.NotebookCellData(cell.kind, text, cell.document.languageId);
+	data.metadata = cell.metadata;
+	data.outputs = cell.outputs.map(o => new vscode.NotebookCellOutput([...o.items], o.metadata));
+	data.executionSummary = cell.executionSummary;
+	return data;
+}
+
+/** replaces the cells of the notebook with `next`, only from the first to the last cell that changes */
+async function replaceCells(notebook: vscode.NotebookDocument, next: readonly (vscode.NotebookCell | vscode.NotebookCellData)[]): Promise<void> {
+	const all = notebook.getCells();
+	let head = 0;
+	while(head < all.length && head < next.length && next[head] === all[head]) {
+		head++;
+	}
+	let tail = 0;
+	while(tail < all.length - head && tail < next.length - head && next[next.length - 1 - tail] === all[all.length - 1 - tail]) {
+		tail++;
+	}
+	const edit = new vscode.WorkspaceEdit();
+	edit.set(notebook.uri, [vscode.NotebookEdit.replaceCells(new vscode.NotebookRange(head, all.length - tail), next.slice(head, next.length - tail).map(c => 'document' in c ? cellData(c) : c))]);
+	await vscode.workspace.applyEdit(edit);
+}
+
+/** replaces the lines `from` to `to` of the document with `text` */
+async function replaceLines(document: vscode.TextDocument, change: { readonly from: number, readonly to: number, readonly text: string }): Promise<void> {
+	const edit = new vscode.WorkspaceEdit();
+	edit.replace(document.uri, new vscode.Range(change.from - 1, 0, change.to - 1, document.lineAt(change.to - 1).text.length), change.text);
+	await vscode.workspace.applyEdit(edit);
+}
+
+/** puts the cells into the first order in which all of them run, the text above each moving along `withText` */
+async function reorder({ nb, answer }: View, withText = false): Promise<void> {
+	const order = answer.firstOrder;
+	if(!order) {
+		void vscode.window.showInformationMessage('flowR: No order lets every cell run.');
+	} else if(nb.notebook) {
+		const moved: (vscode.NotebookCell | vscode.NotebookCellData)[] = nb.notebook.getCells();
+		nb.cells.forEach((c, k) => moved[c.index] = nb.cells[order[k]]);
+		await replaceCells(nb.notebook, moved);
+	} else {
+		const change = CellOrder.reorder(nb.document.getText().split(/\r?\n/), answer.cells, withText);
+		if(change) {
+			await replaceLines(nb.document, change);
+		} else {
+			void vscode.window.showInformationMessage('flowR: The cells are in order, or cannot be moved as text.');
+		}
+	}
+}
+
+/** breaks the cycle of cells that need each other, moving the statement flowR picks into a cell of its own */
+async function split({ nb, answer }: View): Promise<void> {
+	const at = answer.cycle?.split;
+	if(!at) {
+		void vscode.window.showInformationMessage('flowR: No move of one statement lets the cells run.');
+	} else if(nb.notebook) {
+		const source = nb.cells[at.cell];
+		const offset = answer.cells[at.cell].cell.from;
+		const lines = source.document.getText().split(/\r?\n/);
+		const statement = new vscode.NotebookCellData(vscode.NotebookCellKind.Code, lines.slice(at.from - offset, at.to - offset + 1).join('\n'), 'r');
+		const target = at.before === undefined ? undefined : nb.cells[at.before];
+		const next = nb.notebook.getCells().flatMap(c => [...c === target ? [statement] : [], c === source ? cellData(c, lines.filter((_, i) => i < at.from - offset || i > at.to - offset).join('\n')) : c]);
+		await replaceCells(nb.notebook, target ? next : [...next, statement]);
+	} else {
+		const change = applySplit(nb.document.getText().split(/\r?\n/), answer.cells, at);
+		if(change) {
+			await replaceLines(nb.document, change);
+		}
+	}
+}
+
+const plural = (n: number, noun: string) => `${n} ${noun}${n === 1 ? '' : 's'}`;
+const markdownList = (title: string, lines: readonly string[]) => lines.length > 0 ? `**${title}**\n\n${lines.map(l => `- ${l}`).join('\n')}\n\n` : '';
+
+class CellOrderService implements vscode.CodeActionProvider {
+	private readonly status = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 50);
+	private readonly diagnostics = vscode.languages.createDiagnosticCollection(Source);
+	private readonly projectDiagnostics = vscode.languages.createDiagnosticCollection('flowr-project');
+	private readonly itemsChanged = new vscode.EventEmitter<void>();
+	private readonly views = new Map<string, View>();
+	/** the last project the status showed, until a file of it changes */
+	private project:         ProjectView | undefined;
+	/** the cells that changed since they ran, by their document */
+	private readonly edited = new Set<string>();
+	private readonly output: vscode.OutputChannel;
+	private ticket = 0;
+	private timer:           NodeJS.Timeout | undefined;
+
+	constructor(context: vscode.ExtensionContext, output: vscode.OutputChannel) {
+		this.output = output;
+		this.status.command = 'vscode-flowr.cellOrder.show';
+		const refresher = new ConfigurableRefresher({
+			name:             'Cell Order',
+			keys:             LinterRefresherConfigKeys,
+			refreshCallback:  () => this.refresh(),
+			clearCallback:    () => void this.refresh(),
+			shouldUpdateHook: () => true,
+			output
+		});
+		const forgetProject = (uri: vscode.Uri) => {
+			if(this.project && vscode.workspace.getWorkspaceFolder(uri) === this.project.folder) {
+				this.project = undefined;
+				this.schedule();
+			}
+		};
+		const watcher = vscode.workspace.createFileSystemWatcher('**/*.{R,r,Rmd,rmd,qmd,Rnw}', false, true, false);
+		context.subscriptions.push(this.status, this.diagnostics, this.projectDiagnostics, this.itemsChanged, refresher, watcher,
+			watcher.onDidCreate(forgetProject), watcher.onDidDelete(forgetProject),
+			vscode.workspace.onDidSaveTextDocument(d => forgetProject(d.uri)),
+			vscode.languages.registerCodeActionsProvider([{ scheme: CellScheme }, { scheme: 'file', language: 'r' }], this, { providedCodeActionKinds: [vscode.CodeActionKind.QuickFix] }),
+			vscode.notebooks.registerNotebookCellStatusBarItemProvider('jupyter-notebook', {
+				onDidChangeCellStatusBarItems: this.itemsChanged.event,
+				provideCellStatusBarItems:     cell => this.cellItem(cell)
+			}),
+			vscode.window.onDidChangeActiveNotebookEditor(() => this.schedule()),
+			vscode.workspace.onDidChangeNotebookDocument(e => {
+				e.cellChanges.filter(c => c.executionSummary).forEach(c => this.edited.delete(c.cell.document.uri.toString()));
+				this.schedule();
+			}),
+			vscode.workspace.onDidChangeTextDocument(e => {
+				const cell = e.document.uri.scheme === CellScheme && e.contentChanges.length > 0 ? vscode.workspace.notebookDocuments.flatMap(n => n.getCells()).find(c => c.document === e.document) : undefined;
+				if(cell?.executionSummary?.executionOrder !== undefined) {
+					this.edited.add(e.document.uri.toString());
+				}
+			}));
+		registerCommand(context, 'vscode-flowr.cellOrder.show', () => this.show());
+		registerCommand(context, 'vscode-flowr.cellOrder.affected', () => this.affected());
+		registerCommand(context, Reorder, async(withText?: boolean) => {
+			const view = await this.current();
+			return view && reorder(view, withText === true);
+		});
+		registerCommand(context, Split, async() => {
+			const view = await this.current();
+			return view && split(view);
+		});
+	}
+
+	private schedule() {
+		clearTimeout(this.timer);
+		this.timer = setTimeout(() => void this.refresh(), 300);
+	}
+
+	private async current(): Promise<View | undefined> {
+		await this.refresh();
+		const nb = activeNotebook();
+		const view = nb && this.views.get(nb.document.uri.toString());
+		if(!view) {
+			void vscode.window.showInformationMessage('flowR: Open a file with notebook cells first.');
+		}
+		return view;
+	}
+
+	async refresh(): Promise<void> {
+		const enabled = getConfig().get<boolean>(Settings.CellOrderEnabled, true);
+		const nb = enabled ? activeNotebook() : undefined;
+		const folder = enabled && !nb ? activeProject() : undefined;
+		const ticket = ++this.ticket;
+		try {
+			if(folder) {
+				await this.refreshProject(folder, ticket);
+				return;
+			}
+			const found = nb && await ask(nb, nb.notebook ? runsOf(nb, this.edited) : {});
+			if(ticket !== this.ticket) {
+				return;
+			} else if(!nb || !found?.answer.texts || found.answer.cells.length === 0) {
+				if(nb) {
+					this.views.delete(nb.document.uri.toString());
+				}
+				this.status.hide();
+				return;
+			}
+			const view = { nb, answer: found.answer, texts: found.answer.texts };
+			this.views.set(nb.document.uri.toString(), view);
+			this.showStatus(view);
+			await this.notes(view);
+			this.itemsChanged.fire();
+		} catch(e) {
+			this.output.appendLine(`[Cell Order] ${(e as Error).message}`);
+			this.status.hide();
+		}
+	}
+
+	private async refreshProject(folder: vscode.WorkspaceFolder, ticket: number) {
+		const project = this.project?.folder === folder ? this.project : await withProject(folder, async(analyzer): Promise<ProjectView> => {
+			const facts = await analyzeProject(analyzer, true);
+			const lint = (await analyzer.query([{ type: 'linter', rules: ['project-entry-point'] }])).linter.results['project-entry-point'];
+			const findings = lint && !('error' in lint) ? (lint.results as ProjectEntryPointResult[]).filter((f): f is ProjectView['findings'][number] => f.loc !== undefined) : [];
+			return { folder, facts, entry: projectEntry(analyzer), order: CellOrder.firstOrder(facts), findings };
+		});
+		if(ticket !== this.ticket) {
+			return;
+		}
+		this.project = project;
+		this.projectDiagnostics.clear();
+		const links = project ? CellOrder.describeLinks(project.facts, fileNamer(project.facts)) : [];
+		if(!project || links.length === 0) {
+			this.status.hide();
+			return;
+		}
+		for(const finding of project.findings) {
+			const file = SourceLocation.getFile(finding.loc);
+			if(file) {
+				this.projectDiagnostics.set(vscode.Uri.file(file), [lintDiagnostic('project-entry-point', finding, finding.loc, rangeToVscodeRange(SourceLocation.getRange(finding.loc)))]);
+			}
+		}
+		const { facts, entry, order } = project;
+		this.status.text = entry ? `$(check) runs via ${baseName(entry)}` : order ? `$(warning) ${plural(facts.length, 'file')}, no main.R` : '$(warning) files in a cycle';
+		this.status.tooltip = new vscode.MarkdownString((entry ? `**${baseName(entry)} says in which order the files run**\n\n` : '**No file says in which order the files run**\n\n')
+			+ (!entry && order ? `**Works as:** ${order.map(fileNamer(facts)).join(' → ')}\n\n` : '')
+			+ markdownList('File details', links));
+		this.status.show();
+	}
+
+	private showStatus({ answer, texts }: View) {
+		const issues = texts.states.filter(s => s.issue);
+		this.status.text = (texts.failures.length > 0 ? '$(warning) out of order' : answer.firstOrder ? '$(check) runs top to bottom' : '$(warning) cells in a cycle')
+			+ (issues.length > 0 ? `, ${plural(issues.length, 'run')} not reproducible` : texts.hazards.length > 0 ? `, ${plural(texts.hazards.length, 'note')}` : '');
+		const order = answer.firstOrder;
+		this.status.tooltip = new vscode.MarkdownString(markdownList('Wrong order', texts.failures)
+			+ markdownList('Reruns change results', texts.hazards)
+			+ markdownList('Runs that are not reproducible', issues.map(s => `cell ${s.cell + 1}: ${s.reason}`))
+			+ markdownList('Cell details', texts.links)
+			+ (order ? `**Working order:** ${order.map(i => i + 1).join(', ')}` : `**No order lets every cell run:** cells ${answer.cycle?.cells.map(i => i + 1).join(', ')} need each other.`));
+		this.status.show();
+	}
+
+	/** the findings of `notebook-cell-order` in the cells of a notebook, and the reads whose result depends on reruns as notes */
+	private async notes({ nb, answer, texts }: View) {
+		this.diagnostics.clear();
+		const found = new Map<string, vscode.Diagnostic[]>();
+		const add = (cell: CellIndex, at: SourceRange | undefined, diag: (range: vscode.Range) => vscode.Diagnostic) => {
+			const place = at && placeOf(nb, answer.cells, cell, at);
+			if(place) {
+				const d = diag(place.range);
+				d.source = Source;
+				found.set(place.uri.toString(), [...found.get(place.uri.toString()) ?? [], d]);
+			}
+		};
+		answer.hazards.forEach((h, i) => add(h.cell, h.need.range, range => new vscode.Diagnostic(range, `rerun: ${texts.hazards[i]}`, vscode.DiagnosticSeverity.Information)));
+		/* the linter reports the findings of text documents, the cells of a notebook are no documents it lints */
+		const { result } = nb.notebook ? await (await getFlowrSession()).retrieveQuery(nb.document, [{ type: 'linter', rules: ['notebook-cell-order'] }]) : { result: undefined };
+		const findings = result?.linter?.results['notebook-cell-order'];
+		for(const finding of findings && !('error' in findings) ? findings.results : []) {
+			const loc = finding.loc;
+			add(finding.cell, loc && SourceLocation.getRange(loc), range => lintDiagnostic('notebook-cell-order', finding, loc as SourceLocation, range));
+		}
+		found.forEach((diags, uri) => this.diagnostics.set(vscode.Uri.parse(uri), diags));
+	}
+
+	private cellItem(cell: vscode.NotebookCell): vscode.NotebookCellStatusBarItem | undefined {
+		const view = this.views.get(cell.notebook.uri.toString());
+		const index = view?.nb.cells.findIndex(c => c.document === cell.document);
+		const text = view?.texts.states.find(s => s.cell === index);
+		return text && { text: `$(${text.issue ? 'error' : 'history'}) ${text.label}`, tooltip: text.reason, alignment: vscode.NotebookCellStatusBarAlignment.Left };
+	}
+
+	provideCodeActions(document: vscode.TextDocument, range: vscode.Range, context: vscode.CodeActionContext): vscode.CodeAction[] {
+		const action = (title: string, command: string, edit?: vscode.WorkspaceEdit) => {
+			const a = new vscode.CodeAction(title, vscode.CodeActionKind.QuickFix);
+			a.command = edit ? undefined : { command, title };
+			a.edit = edit;
+			a.diagnostics = [...context.diagnostics];
+			return a;
+		};
+		const project = (this.project?.findings ?? []).filter(f => isLocInDocument(f.loc, document) && rangeToVscodeRange(SourceLocation.getRange(f.loc)).intersection(range));
+		const view = this.views.get(notebookOf(document)?.document.uri.toString() ?? '');
+		const lint = document.uri.scheme === CellScheme && context.diagnostics.some(d => d.source === Source && d.severity === vscode.DiagnosticSeverity.Warning);
+		return [
+			...project.flatMap(f => fixAlternatives(f.quickFix ?? []).map(fixes => action(fixes.map(q => q.description).join(', '), '', quickFixEdit(document, fixes)))),
+			...lint && view?.answer.firstOrder ? [action('Reorder the cells to run top to bottom', Reorder)] : [],
+			...lint && view?.answer.cycle?.split ? [action('The cells need each other: move a statement into a cell of its own', Split)] : []
+		];
+	}
+
+	private async show() {
+		const project = activeProject() && this.project;
+		if(project) {
+			return this.showProject(project);
+		}
+		const view = await this.current();
+		if(!view) {
+			return;
+		}
+		const { answer, nb, texts } = view;
+		const facts = answer.cells;
+		type Item = vscode.QuickPickItem & { cell?: CellIndex, run?: () => unknown };
+		const section = (label: string, items: Item[]): Item[] => items.length > 0 ? [{ label, kind: vscode.QuickPickItemKind.Separator }, ...items] : [];
+		const order = answer.firstOrder;
+		const failing = answer.failures.filter(f => f.missing.some(m => !m.soft));
+		const reorders: Item[] = failing.length === 0 || !order ? [] : [
+			{ label: '$(arrow-swap) Reorder the cells to run top to bottom', run: () => reorder(view) },
+			...nb.notebook ? [] : [{ label: '$(arrow-swap) Reorder the cells with the text above each', run: () => reorder(view, true) }]
+		];
+		const items: Item[] = [
+			...section('Wrong order', failing.map((f, i) => ({ label: texts.failures[i], cell: f.cell }))),
+			...section('Reruns change results', answer.hazards.map((h, i) => ({ label: texts.hazards[i], cell: h.cell }))),
+			...section('Runs that are not reproducible', texts.states.filter(s => s.issue).map(s => ({ label: `cell ${s.cell + 1}: ${s.label}`, detail: s.reason, cell: s.cell }))),
+			...section('Cell details', texts.links.map(label => ({ label }))),
+			...section('Working order', order ? [{ label: `Cells ${order.map(i => i + 1).join(', ')}` }, ...reorders]
+				: [{ label: `No order lets every cell run: cells ${answer.cycle?.cells.map(i => i + 1).join(', ')} need each other` }, ...answer.cycle?.split ? [{ label: '$(split-horizontal) Move a statement into a cell of its own', run: () => split(view) }] : []])
+		];
+		const picked = await vscode.window.showQuickPick(items, { title: 'flowR: Cell Order', placeHolder: this.status.text });
+		if(picked?.run) {
+			await picked.run();
+		} else if(picked?.cell !== undefined) {
+			reveal(nb, picked.cell, facts);
+		}
+	}
+
+	private async showProject({ facts, entry, order, findings }: ProjectView) {
+		type Item = vscode.QuickPickItem & { file?: string, run?: () => unknown };
+		const name = fileNamer(facts);
+		const fixes = findings.flatMap(f => f.quickFix ?? []);
+		const items: Item[] = [
+			{ label: entry ? `${baseName(entry)} says in which order the files run` : 'No file says in which order the files run', kind: vscode.QuickPickItemKind.Separator },
+			...(order ?? facts.map((_, i) => i)).map(i => ({ label: name(i), description: facts[i].cell.file, file: facts[i].cell.file })),
+			{ label: 'File details', kind: vscode.QuickPickItemKind.Separator },
+			...CellOrder.describeLinks(facts, name).map(label => ({ label })),
+			...fixes.length > 0 ? [{ label: `$(new-file) ${fixes[0].description}`, run: () => this.addEntry(fixes) }] : []
+		];
+		const picked = await vscode.window.showQuickPick(items, { title: 'flowR: File Order', placeHolder: this.status.text });
+		if(picked?.run) {
+			await picked.run();
+		} else if(picked?.file) {
+			await vscode.window.showTextDocument(vscode.Uri.file(picked.file));
+		}
+	}
+
+	/** carries out the fix of `project-entry-point`, adding the main.R that runs the files */
+	private async addEntry(fixes: NonNullable<ProjectEntryPointResult['quickFix']>) {
+		const document = vscode.window.activeTextEditor?.document;
+		if(document && await vscode.workspace.applyEdit(quickFixEdit(document, fixes))) {
+			const file = SourceLocation.getFile(fixes[0].loc);
+			await vscode.window.showTextDocument(file ? vscode.Uri.file(file) : document.uri);
+		}
+	}
+
+	private async affected() {
+		const view = await this.current();
+		if(!view) {
+			return;
+		}
+		const { nb, answer } = view;
+		const line = vscode.window.activeTextEditor?.selection.active.line;
+		const notebookCell = vscode.window.activeNotebookEditor?.selection.start;
+		const cell = nb.notebook
+			? nb.cells.findIndex(c => c.index === notebookCell)
+			: answer.cells.findIndex(f => line !== undefined && line + 1 >= startLine(f) && line + 1 <= (f.cell.tail ?? f.cell.to));
+		if(cell < 0) {
+			void vscode.window.showInformationMessage('flowR: Put the cursor in a code cell first.');
+			return;
+		}
+		const affected = (await ask(nb, { changed: [cell] }))?.answer.affected ?? [];
+		if(affected.length === 0) {
+			void vscode.window.showInformationMessage(`flowR: No other cell reads what cell ${cell + 1} provides.`);
+			return;
+		}
+		const picked = await vscode.window.showQuickPick(affected.map(a => ({ label: `Cell ${a + 1}`, description: (nb.cells[a]?.document.getText() ?? nb.document.getText().split(/\r?\n/)[answer.cells[a].cell.from - 1]).split('\n')[0], cell: a })), { title: `flowR: Cells Affected by Cell ${cell + 1}` });
+		if(picked) {
+			reveal(nb, picked.cell, answer.cells);
+		}
+	}
+}
+
+/** registers the cell order status bar item, diagnostics for notebooks, run states, the file order of projects, and commands */
+export function registerCellOrder(context: vscode.ExtensionContext, output: vscode.OutputChannel) {
+	void new CellOrderService(context, output);
+}

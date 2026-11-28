@@ -20,7 +20,8 @@ export function registerDiagramCommands(context: vscode.ExtensionContext, output
 	for(const type in DiagramDefinitions) {
 		const definition = DiagramDefinitions[type as FlowrDiagramType];
 		registerCommand(context, definition.command, (callbacks?: WebviewCallbacks) => {
-			const activeEditor = vscode.window.activeTextEditor;
+			const notebook = vscode.window.activeNotebookEditor;
+			const activeEditor = vscode.window.activeTextEditor ?? vscode.window.visibleTextEditors.find(e => e.document === notebook?.notebook.cellAt(notebook.selection.start).document);
 			return coordinator.createDiagramPanel(type as FlowrDiagramType, activeEditor, callbacks);
 		});
 	}
@@ -184,7 +185,7 @@ export class DiagramUpdateCoordinator {
 			}
 
 			for(const panel of panelsToUpdate.values()) {
-				if(panel.options.sync.currentValue) {
+				if(panel.options.sync?.currentValue) {
 					void this.updateWebviewPanel(panel, e.textEditor);
 				}
 			}
@@ -192,7 +193,14 @@ export class DiagramUpdateCoordinator {
 	}
 
 	public async updateWebviewPanel(info: DiagramPanelInformation, textEditor: vscode.TextEditor) {
-		const mermaid = await DiagramDefinitions[info.type].retrieve(info.options as never, textEditor);
+		let mermaid: string;
+		try {
+			mermaid = await DiagramDefinitions[info.type].retrieve(info.options as never, textEditor);
+		} catch(e) {
+			this.output.appendLine(`[Diagram]: ${(e as Error).message}`);
+			void vscode.window.showErrorMessage(`flowR: ${(e as Error).message}`);
+			return;
+		}
 		info.panel.webview.postMessage({
 			type:      'content_update',
 			content:   mermaid,
