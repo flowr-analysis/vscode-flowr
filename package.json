@@ -32,7 +32,8 @@
     "onStartupFinished",
     "onLanguage:r",
     "onLanguage:rmd",
-    "onLanguage:qmd",
+    "onLanguage:quarto",
+    "onLanguage:rsweave",
     "onLanguage:ipynb"
   ],
   "main": "./dist/node/extension.js",
@@ -166,6 +167,25 @@
         "extensions": [
           ".Rmd",
           ".rmd"
+        ]
+      },
+      {
+        "id": "quarto",
+        "aliases": [
+          "Quarto"
+        ],
+        "extensions": [
+          ".qmd"
+        ]
+      },
+      {
+        "id": "rsweave",
+        "aliases": [
+          "R Sweave"
+        ],
+        "extensions": [
+          ".Rnw",
+          ".rnw"
         ]
       }
     ],
