@@ -300,9 +300,28 @@ const CellOrderViewId = 'flowr-cell-order';
 
 type CellNode = { readonly kind: 'status', readonly status: StatusText } | { readonly kind: 'section', readonly section: Section } | { readonly kind: 'entry', readonly entry: Entry };
 
+/** what the icons of the sidebar and the margin mean, for their hover */
+const IconNotes: Record<string, string> = {
+	'ok':               'Check: runs with what the cells above it provide.',
+	'fail':             'Red cross: fails when the notebook runs top to bottom.',
+	'note':             'Triangle: running it again changes its result.',
+	'stale':            'Clock: its last run is out of date.',
+	'arrow-swap':       'Arrows: reorders the cells, click to apply.',
+	'list-ordered':     'List: an order in which every cell runs.',
+	'split-horizontal': 'Split: moves a statement into a cell of its own, click to apply.',
+	'references':       'References: what each cell reads from the others.',
+	'arrow-up':         'Arrow: reads from a cell above, click to go there.',
+	'graph':            'Graph: diagrams of the cells, click to open.',
+	'type-hierarchy':   'Tree: every order that runs, click to open.',
+	'file':             'File: click to open.',
+	'new-file':         'New file: creates it, click to apply.'
+};
+/** the codicons the sidebar draws as the (smaller) icons of the margin */
+const MarkOf: Record<string, CellMark> = { check: 'ok', error: 'fail', warning: 'note', info: 'note', history: 'stale' };
+
 /** the sidebar entry: the status as in the status bar, with what it says section by section, as the playground shows it */
 class CellOrderTree implements vscode.TreeDataProvider<CellNode> {
-	constructor(readonly onDidChangeTreeData: vscode.Event<void>, private readonly shown: () => { readonly status: StatusText, readonly sections: readonly Section[] } | undefined) {}
+	constructor(readonly onDidChangeTreeData: vscode.Event<void>, private readonly shown: () => { readonly status: StatusText, readonly sections: readonly Section[] } | undefined, private readonly resources: vscode.Uri) {}
 
 	getChildren(node?: CellNode): CellNode[] {
 		const shown = this.shown();
@@ -314,24 +333,34 @@ class CellOrderTree implements vscode.TreeDataProvider<CellNode> {
 		return node.kind === 'section' ? node.section.entries.map(entry => ({ kind: 'entry' as const, entry })) : [];
 	}
 
+	private icon(codicon: string, fallback?: vscode.ThemeColor): { iconPath: vscode.TreeItem['iconPath'], note?: string } {
+		const mark = MarkOf[codicon];
+		return mark
+			? { iconPath: vscode.Uri.joinPath(this.resources, 'small', `${mark}.svg`), note: IconNotes[mark] }
+			: { iconPath: new vscode.ThemeIcon(codicon, fallback), note: IconNotes[codicon] };
+	}
+
 	getTreeItem(node: CellNode): vscode.TreeItem {
 		if(node.kind === 'status') {
-			const icon = /^\$\(([^)]+)\)/.exec(node.status.text)?.[1] ?? 'info';
+			const codicon = /^\$\(([^)]+)\)/.exec(node.status.text)?.[1] ?? 'info';
 			const item = new vscode.TreeItem(node.status.text.replace(/\$\([^)]*\)\s*/g, ''));
-			item.iconPath = new vscode.ThemeIcon(icon, new vscode.ThemeColor(icon === 'check' ? 'testing.iconPassed' : 'testing.iconFailed'));
-			item.tooltip = new vscode.MarkdownString(node.status.tooltip);
+			item.iconPath = vscode.Uri.joinPath(this.resources, 'small', `${codicon === 'check' ? 'ok' : 'fail'}.svg`);
+			item.tooltip = new vscode.MarkdownString(`${codicon === 'check' ? 'Check: every cell runs in this order.' : 'Red cross: not every cell runs top to bottom.'}\n\n${node.status.tooltip}`);
 			item.command = { title: 'Show Cell Order Details', command: 'vscode-flowr.cellOrder.show' };
 			return item;
 		} else if(node.kind === 'section') {
 			const item = new vscode.TreeItem(node.section.label, vscode.TreeItemCollapsibleState.Expanded);
-			item.iconPath = new vscode.ThemeIcon(node.section.icon);
+			const { iconPath, note } = this.icon(node.section.icon);
+			item.iconPath = iconPath;
 			item.description = `${node.section.entries.length}`;
+			item.tooltip = note ? `${node.section.label}\n\n${note}` : node.section.label;
 			return item;
 		}
 		const { entry } = node;
 		const item = new vscode.TreeItem(entry.label);
-		item.tooltip = entry.detail ? `${entry.label}\n\n${entry.detail}` : entry.label;
-		item.iconPath = entry.icon ? new vscode.ThemeIcon(entry.icon, entry.icon === 'error' ? new vscode.ThemeColor('testing.iconFailed') : undefined) : undefined;
+		const { iconPath, note } = entry.icon ? this.icon(entry.icon) : { iconPath: undefined, note: undefined };
+		item.tooltip = [entry.label, entry.detail, note].filter(Boolean).join('\n\n');
+		item.iconPath = iconPath;
 		item.command = entry.run ? { title: entry.label, command: 'vscode-flowr.internal.cellOrder.run', arguments: [entry] } : undefined;
 		return item;
 	}
@@ -362,11 +391,11 @@ class CellOrderService implements vscode.CodeActionProvider {
 		this.status.command = 'vscode-flowr.cellOrder.show';
 		const mark = (icon: CellMark, ruler?: string) => vscode.window.createTextEditorDecorationType({
 			gutterIconPath: vscode.Uri.joinPath(context.extensionUri, 'resources', 'cells', `${icon}.svg`),
-			gutterIconSize: '80%',
+			gutterIconSize: '60%',
 			...ruler ? { overviewRulerColor: new vscode.ThemeColor(ruler), overviewRulerLane: vscode.OverviewRulerLane.Left } : {}
 		});
 		this.marks = { ok: mark('ok'), fail: mark('fail', 'editorError.foreground'), note: mark('note', 'editorWarning.foreground'), stale: mark('stale', 'editorInfo.foreground') };
-		const tree = vscode.window.createTreeView(CellOrderViewId, { treeDataProvider: new CellOrderTree(this.shownChanged.event, () => this.shown) });
+		const tree = vscode.window.createTreeView(CellOrderViewId, { treeDataProvider: new CellOrderTree(this.shownChanged.event, () => this.shown, vscode.Uri.joinPath(context.extensionUri, 'resources', 'cells')) });
 		const describeTree = () => {
 			tree.message = this.shown ? undefined : 'Open an R Markdown, Quarto, Sweave, `# %%` or Jupyter notebook, or a script whose files read of each other, to see whether its cells run in order.';
 			tree.description = this.shown?.status.text.replace(/\$\([^)]*\)\s*/g, '');
@@ -424,6 +453,8 @@ class CellOrderService implements vscode.CodeActionProvider {
 			const view = await this.current();
 			return view && split(view);
 		});
+		// a notebook already open when the extension starts gets its status and icons without an edit
+		this.schedule();
 	}
 
 	private schedule() {
@@ -527,10 +558,11 @@ class CellOrderService implements vscode.CodeActionProvider {
 								: ['ok', ['runs with what the cells above it provide']];
 				const target = nb.notebook ? nb.cells[cell]?.document : nb.document;
 				const line = nb.notebook ? 0 : startLine(facts) - 1;
-				const hover = new vscode.MarkdownString([`**flowR, cell ${cell + 1}**`, ...says.map(t => `- ${t}`)].join('\n\n'));
+				const hover = new vscode.MarkdownString([`**flowR, cell ${cell + 1}**`, IconNotes[kind], ...says.map(t => `- ${t}`)].join('\n\n'));
 				for(const editor of vscode.window.visibleTextEditors.filter(e => e.document === target)) {
 					const list = byMark[kind].get(editor) ?? [];
-					list.push({ range: new vscode.Range(line, 0, line, 0), hoverMessage: hover });
+					// VS Code shows the hover of a decoration over its text only, so it spans the first line of the cell
+					list.push({ range: editor.document.lineAt(Math.min(line, editor.document.lineCount - 1)).range, hoverMessage: hover });
 					byMark[kind].set(editor, list);
 				}
 			});

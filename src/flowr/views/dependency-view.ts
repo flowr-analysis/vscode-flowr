@@ -288,21 +288,21 @@ const emptyLocationMap: LocationMapQueryResult = { map: {
 	files: [],
 	ids:   {}
 }, '.meta': { timing: -1 } };
-export interface DependencyCategoryInfo { name: string, verb: string, icon: string, useReverseLinks?: boolean }
+export interface DependencyCategoryInfo { name: string, verb: string, icon: string, color: string, useReverseLinks?: boolean }
 /** the categories shown in the overview; `undeclared`/`unused` are deliberately excluded */
 export type DisplayedCategoryName = Exclude<DefaultDependencyCategoryName, 'undeclared' | 'unused'>;
 /** in the order of an analysis: set up, load data, transform it, analyze, check, then communicate the results */
 export const dependencyDisplayInfo: Record<DisplayedCategoryName, DependencyCategoryInfo> = {
-	'library':     { name: 'Libraries', verb: 'loads the library', icon: 'library' },
-	'remote':      { name: 'Remote Installs', verb: 'installs', icon: 'cloud-download' },
-	'source':      { name: 'Sourced Scripts', verb: 'sources the script', icon: 'file-code' },
-	'read':        { name: 'Imported Data', verb: 'imports the data', icon: 'file-text' },
-	'transform':   { name: 'Data Transformations', verb: 'transforms the data', icon: 'filter' },
-	'statistics':  { name: 'Statistical Tests', verb: 'performs statistical test', icon: 'search' },
-	'test':        { name: 'Tests', verb: 'tests for', icon: 'beaker' },
-	'visualize':   { name: 'Visualizations', verb: 'visualizes the data', icon: 'graph', useReverseLinks: true },
-	'write':       { name: 'Outputs', verb: 'produces the output', icon: 'new-file' },
-	'interactive': { name: 'Interactive Calls', verb: 'needs an interactive session for', icon: 'person' }
+	'library':     { name: 'Libraries', verb: 'loads the library', icon: 'library', color: 'green' },
+	'remote':      { name: 'Remote Installs', verb: 'installs', icon: 'cloud-download', color: 'teal' },
+	'source':      { name: 'Sourced Scripts', verb: 'sources the script', icon: 'file-code', color: 'light green' },
+	'read':        { name: 'Imported Data', verb: 'imports the data', icon: 'file-text', color: 'blue' },
+	'transform':   { name: 'Data Transformations', verb: 'transforms the data', icon: 'filter', color: 'light blue' },
+	'statistics':  { name: 'Statistical Tests', verb: 'performs statistical test', icon: 'search', color: 'purple' },
+	'test':        { name: 'Tests', verb: 'tests for', icon: 'beaker', color: 'pink' },
+	'visualize':   { name: 'Visualizations', verb: 'visualizes the data', icon: 'graph', color: 'orange', useReverseLinks: true },
+	'write':       { name: 'Outputs', verb: 'produces the output', icon: 'new-file', color: 'red-orange' },
+	'interactive': { name: 'Interactive Calls', verb: 'needs an interactive session for', icon: 'person', color: 'yellow' }
 };
 type Update = Dependency | undefined | null;
 class FlowrDependencyTreeView implements vscode.TreeDataProvider<Dependency> {
@@ -477,6 +477,8 @@ class FlowrDependencyTreeView implements vscode.TreeDataProvider<Dependency> {
 					await this.makeRootElements(document, res.dfi, res.ast);
 					this._onDidChangeTreeData.fire(undefined);
 				}).catch(e => {
+					// not a verdict on the text, so the next refresh tries it again
+					this.lastText = '';
 					this.output.appendLine(`[Dependency View] Error: ${(e as Error).message}`);
 					this.output.appendLine((e as Error).stack ?? '');
 				});
@@ -512,7 +514,15 @@ class FlowrDependencyTreeView implements vscode.TreeDataProvider<Dependency> {
 	}
 
 	getTreeItem(element: Dependency): vscode.TreeItem | Thenable<vscode.TreeItem> {
-		return element;
+		// the hover says what the icon and the color mean, which resolveTreeItem adds when the tooltip is left open
+		return Object.assign(new vscode.TreeItem(element.label ?? ''), element, { tooltip: undefined });
+	}
+
+	resolveTreeItem(item: vscode.TreeItem, element: Dependency): vscode.TreeItem {
+		const base = typeof element.tooltip === 'string' ? element.tooltip : element.tooltip?.value ?? '';
+		const note = iconNote(element);
+		item.tooltip = note ? `${base}${base ? '\n\n' : ''}${note}` : base || undefined;
+		return item;
 	}
 
 	getChildren(element?: Dependency): Dependency[] | undefined {
@@ -776,6 +786,31 @@ export class Dependency extends vscode.TreeItem {
 }
 function getActiveEditorCharLength() {
 	return vscode.window.activeTextEditor?.document.getText().length ?? 0;
+}
+
+/** what the icon and the color of an entry in the overview mean, for its hover */
+function iconNote(element: Dependency): string | undefined {
+	const info = dependencyDisplayInfo[element.category as DisplayedCategoryName] as DependencyCategoryInfo | undefined;
+	const icon = element.iconPath instanceof vscode.ThemeIcon ? element.iconPath.id : undefined;
+	const color = info ? `${info.color} by default, the color of ${info.name} (\`vscodeFlowr.category.${element.category}\` in \`workbench.colorCustomizations\`)` : undefined;
+	if(element.id === NoFindingsId) {
+		return 'Crossed circle: categories without findings in this file, or turned off.';
+	} else if(element.resourceUri?.scheme === GrayedScheme) {
+		return 'Grayed out: nothing found in this file, or the category is turned off.';
+	}
+	const grayed = element.resourceUri && unrelatedEntries.has(element.resourceUri.toString()) ? '\n\nGrayed out: not related to the selected entry.' : '';
+	if(element.contextValue === 'category') {
+		return `Icon color: ${color}. Its entries use the same color.${grayed}`;
+	} else if(icon === 'circle-small-filled') {
+		return `Dot color: ${color}.${grayed}`;
+	} else if(icon === 'folder') {
+		return `Folder: several entries for the same name. Color: ${color}.${grayed}`;
+	} else if(icon === 'link') {
+		return `Link: a location the entry above is linked to.${grayed}`;
+	} else if(icon === 'indent') {
+		return `Indented: depends on the entry above.${grayed}`;
+	}
+	return grayed.trim() || undefined;
 }
 
 /** the theme color of a category, matching the line indicators next to the line numbers */

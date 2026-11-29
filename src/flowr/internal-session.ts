@@ -115,6 +115,8 @@ export class FlowrInternalSession implements FlowrSession {
 	public rVersion: string | undefined;
 	public working:  boolean = false;
 	public parser:   KnownParser | undefined;
+	/** settles once {@link initialize} is done, so that analyses asked for during the startup wait for the parser */
+	private ready:   Promise<void> = Promise.resolve();
 
 	private readonly outputChannel: vscode.OutputChannel;
 
@@ -129,6 +131,7 @@ export class FlowrInternalSession implements FlowrSession {
 		const fallback = (error: Error) => typeof defaultOnErr === 'function' ? (defaultOnErr as (error: Error) => T)(error) : defaultOnErr;
 		this.setWorking(true);
 
+		await this.ready;
 		// Wait for the flowr session
 		if(!this.parser) {
 			const times =  [3000, 2000, 1000];
@@ -186,7 +189,12 @@ export class FlowrInternalSession implements FlowrSession {
 		updateStatusBar();
 	}
 
-	async initialize() {
+	initialize(): Promise<void> {
+		this.ready = this.start().catch(() => undefined);
+		return this.ready;
+	}
+
+	private async start() {
 		this.state = 'loading';
 		updateStatusBar();
 		this.outputChannel.appendLine('Starting internal flowR engine');
@@ -276,6 +284,7 @@ export class FlowrInternalSession implements FlowrSession {
 	}
 
 	async retrieveSlice(criteria: SlicingCriteria, direction: SliceDirection, document: vscode.TextDocument, showErrorMessage: boolean = true, info?: { dfi: DataflowInformation, ast: NormalizedAst }, combine: SliceCombination = 'union'): Promise<SliceReturn> {
+		await this.ready;
 		if(!this.parser) {
 			return { code: '', sliceElements: [], problem: 'the flowR engine is not available (see the flowR output)' };
 		}
@@ -398,6 +407,7 @@ export class FlowrInternalSession implements FlowrSession {
 
 	/** runs `work` on a fresh analyzer of the project in `folder`, with the files flowR finds there on disk */
 	public async withProject<T>(folder: string, work: (analyzer: FlowrAnalyzer) => Promise<T>): Promise<T | undefined> {
+		await this.ready;
 		if(!this.parser || isWeb()) {
 			return undefined;
 		}
@@ -407,6 +417,7 @@ export class FlowrInternalSession implements FlowrSession {
 	}
 
 	public async retrieveQuery<T extends SupportedQueryTypes>(document: vscode.TextDocument, query: Queries<T>): Promise<{ result: QueryResults<T>, hasError: boolean, dfi?: DataflowInformation, ast?: NormalizedAst }> {
+		await this.ready;
 		if(!this.parser) {
 			throw new Error('No parser available');
 		}
@@ -434,6 +445,7 @@ export class FlowrInternalSession implements FlowrSession {
 	 * so it can be exercised in tests without entering the interactive read loop (which would end the process).
 	 */
 	public async replStartup(): Promise<{ analyzer: FlowrAnalyzer, banner: string } | undefined> {
+		await this.ready;
 		if(!this.parser) {
 			return undefined;
 		}
