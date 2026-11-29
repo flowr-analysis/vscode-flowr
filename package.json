@@ -319,6 +319,12 @@
         "category": "flowR"
       },
       {
+        "command": "vscode-flowr.cellOrder.rerun",
+        "title": "Rerun Out-of-Date Notebook Cells",
+        "category": "flowR",
+        "icon": "$(run-all)"
+      },
+      {
         "command": "vscode-flowr.cellOrder.reorder",
         "title": "Reorder Cells to Run Top to Bottom",
         "category": "flowR"
@@ -1397,6 +1403,13 @@
           "command": "vscode-flowr.sigdb.settings.open",
           "when": "view == flowr-sigdb",
           "group": "navigation@4"
+        }
+      ],
+      "notebook/toolbar": [
+        {
+          "command": "vscode-flowr.cellOrder.rerun",
+          "when": "notebookType == jupyter-notebook",
+          "group": "navigation/execute@20"
         }
       ],
       "editor/title": [

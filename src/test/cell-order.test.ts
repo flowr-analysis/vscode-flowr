@@ -3,6 +3,7 @@ import * as assert from 'assert';
 import { activateExtension, openTestFile } from './test-util';
 import type { WebviewCallbacks } from '../flowr/diagrams/diagram';
 import { quickFixEdit } from '../lint';
+import { rerunCells } from '../cell-order';
 
 const reorder = 'Reorder the cells to run top to bottom';
 
@@ -55,6 +56,12 @@ suite('cell order', () => {
 		}, 'a note on reruns');
 		assert.strictEqual(notes[0].range.start.line, 5, notes[0].message);
 		assert.ok(notes[0].message.includes('rerun cell 1 first'), notes[0].message);
+	});
+
+	test('the cells to rerun are the edited and the stale ones, in the working order', () => {
+		const states = [{ cell: 0, label: 'stale' }, { cell: 1, label: 'repeated', issue: true }, { cell: 2, label: 'edited' }, { cell: 3, label: 'stale' }];
+		const view = { answer: { firstOrder: [2, 0, 1, 3], cells: [{}, {}, {}, {}] }, texts: { states } } as unknown as Parameters<typeof rerunCells>[0];
+		assert.deepStrictEqual(rerunCells(view), [2, 0, 3]);
 	});
 
 	test('the sidebar and the margin show the status of each cell', async() => {

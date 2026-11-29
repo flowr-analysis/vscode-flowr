@@ -19,6 +19,7 @@ const ScriptCell = /^#\s?%%/m;
 const Source = 'flowr-cell-order';
 const Reorder = 'vscode-flowr.cellOrder.reorder';
 const Split = 'vscode-flowr.cellOrder.split';
+const RerunCommand = 'vscode-flowr.cellOrder.rerun';
 
 /** a document or VS Code notebook whose cells depend on each other */
 interface Notebook {
@@ -100,6 +101,12 @@ export function runsOf(nb: Pick<Notebook, 'cells'>, edited: ReadonlySet<string>)
 		session: ran.sort((a, b) => a.order - b.order).map(r => r.i),
 		edited:  nb.cells.flatMap((c, i) => edited.has(c.document.uri.toString()) ? [i] : [])
 	};
+}
+
+/** the cells of a Jupyter notebook to run again: those edited since they ran and those that read from them, in an order they run in */
+export function rerunCells({ answer, texts }: Pick<View, 'answer' | 'texts'>): CellIndex[] {
+	const outdated = new Set(texts.states.filter(s => s.label === 'edited' || s.label === 'stale').map(s => s.cell));
+	return (answer.firstOrder ?? answer.cells.map((_, i) => i)).filter(i => outdated.has(i));
 }
 
 const baseName = (path: string | undefined) => path?.split(/[\\/]/).pop() ?? '?';
@@ -314,7 +321,8 @@ const IconNotes: Record<string, string> = {
 	'graph':            'Graph: diagrams of the cells, click to open.',
 	'type-hierarchy':   'Tree: every order that runs, click to open.',
 	'file':             'File: click to open.',
-	'new-file':         'New file: creates it, click to apply.'
+	'new-file':         'New file: creates it, click to apply.',
+	'run-all':          'Run: runs these cells again in this order, click to apply.'
 };
 /** the short text after the icon of a cell */
 const MarkLabels: Record<CellMark, string> = { ok: 'runs', fail: 'fails top to bottom', note: 'rerun may change results', stale: 'out of date' };
@@ -452,6 +460,7 @@ class CellOrderService implements vscode.CodeActionProvider {
 				marks:    this.marked
 			}));
 		registerCommand(context, 'vscode-flowr.cellOrder.affected', () => this.affected());
+		registerCommand(context, RerunCommand, () => this.rerun());
 		registerCommand(context, Reorder, async(withText?: boolean) => {
 			const view = await this.current();
 			return view && reorder(view, withText === true);
@@ -612,11 +621,38 @@ class CellOrderService implements vscode.CodeActionProvider {
 		found.forEach((diags, uri) => this.diagnostics.set(vscode.Uri.parse(uri), diags));
 	}
 
-	private cellItem(cell: vscode.NotebookCell): vscode.NotebookCellStatusBarItem | undefined {
+	private cellItem(cell: vscode.NotebookCell): vscode.NotebookCellStatusBarItem[] {
 		const view = this.views.get(cell.notebook.uri.toString());
 		const index = view?.nb.cells.findIndex(c => c.document === cell.document);
 		const text = view?.texts.states.find(s => s.cell === index);
-		return text && { text: `$(${text.issue ? 'error' : 'history'}) ${text.label}`, tooltip: text.reason, alignment: vscode.NotebookCellStatusBarAlignment.Left };
+		const rerun = view && text && !text.issue ? rerunCells(view) : [];
+		return [
+			...text ? [{ text: `$(${text.issue ? 'error' : 'history'}) ${text.label}`, tooltip: text.reason, alignment: vscode.NotebookCellStatusBarAlignment.Left }] : [],
+			...rerun.length > 0 ? [{ text: `$(run-all) Rerun ${plural(rerun.length, 'affected cell')}`, tooltip: `Runs cells ${rerun.map(i => i + 1).join(', ')} in this order`, command: RerunCommand, alignment: vscode.NotebookCellStatusBarAlignment.Left }] : []
+		];
+	}
+
+	/** runs the out-of-date cells of the active Jupyter notebook again, one after the other */
+	private async rerun() {
+		const view = await this.current();
+		const notebook = view?.nb.notebook;
+		if(!view) {
+			return;
+		} else if(!notebook) {
+			void vscode.window.showInformationMessage('flowR: Only the cells of a Jupyter notebook can run from here.');
+			return;
+		}
+		const cells = rerunCells(view);
+		if(cells.length === 0) {
+			void vscode.window.showInformationMessage('flowR: No cell is out of date.');
+			return;
+		}
+		for(const cell of cells) {
+			const index = view.nb.cells[cell]?.index;
+			if(index !== undefined) {
+				await vscode.commands.executeCommand('notebook.cell.execute', { ranges: [{ start: index, end: index + 1 }], document: notebook.uri });
+			}
+		}
 	}
 
 	provideCodeActions(document: vscode.TextDocument, range: vscode.Range, context: vscode.CodeActionContext): vscode.CodeAction[] {
@@ -657,6 +693,7 @@ class CellOrderService implements vscode.CodeActionProvider {
 		const at = (cell: CellIndex) => () => reveal(nb, cell, facts);
 		const order = answer.firstOrder;
 		const failing = answer.failures.filter(f => f.missing.some(m => !m.soft));
+		const rerun = nb.notebook ? rerunCells(view) : [];
 		const reorders: Entry[] = failing.length === 0 || !order ? [] : [
 			{ label: 'Reorder the cells to run top to bottom', icon: 'arrow-swap', run: () => reorder(view) },
 			...nb.notebook ? [] : [{ label: 'Reorder the cells with the text above each', icon: 'arrow-swap', run: () => reorder(view, true) }]
@@ -664,6 +701,10 @@ class CellOrderService implements vscode.CodeActionProvider {
 		return [
 			{ label: 'Wrong order', icon: 'error', entries: failing.map((f, i) => ({ label: texts.failures[i], icon: 'error', run: at(f.cell) })) },
 			{ label: 'Reruns change results', icon: 'warning', entries: answer.hazards.map((h, i) => ({ label: texts.hazards[i], icon: 'info', run: at(h.cell) })) },
+			{ label:   'Out of date', icon:    'history', entries: nb.notebook ? [
+				...texts.states.filter(s => !s.issue).map(s => ({ label: `cell ${s.cell + 1}: ${s.label}`, detail: s.reason, icon: 'history', run: at(s.cell) })),
+				...rerun.length > 0 ? [{ label: `Rerun ${plural(rerun.length, 'affected cell')} (${rerun.map(i => i + 1).join(', ')})`, icon: 'run-all', run: () => vscode.commands.executeCommand(RerunCommand) }] : []
+			] : [] },
 			{ label: 'Runs that are not reproducible', icon: 'history', entries: texts.states.filter(s => s.issue).map(s => ({ label: `cell ${s.cell + 1}: ${s.label}`, detail: s.reason, icon: 'history', run: at(s.cell) })) },
 			{ label:   'Working order', icon:    'list-ordered', entries: order
 				? [{ label: `cells ${order.map(i => i + 1).join(', ')}` }, ...reorders]
