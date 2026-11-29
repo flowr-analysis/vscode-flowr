@@ -304,7 +304,7 @@ type CellNode = { readonly kind: 'status', readonly status: StatusText } | { rea
 const IconNotes: Record<string, string> = {
 	'ok':               'Check: runs with what the cells above it provide.',
 	'fail':             'Red cross: fails when the notebook runs top to bottom.',
-	'note':             'Triangle: running it again changes its result.',
+	'note':             'Repeat arrow: running it again changes its result.',
 	'stale':            'Clock: its last run is out of date.',
 	'arrow-swap':       'Arrows: reorders the cells, click to apply.',
 	'list-ordered':     'List: an order in which every cell runs.',
@@ -316,6 +316,8 @@ const IconNotes: Record<string, string> = {
 	'file':             'File: click to open.',
 	'new-file':         'New file: creates it, click to apply.'
 };
+/** the short text after the icon of a cell */
+const MarkLabels: Record<CellMark, string> = { ok: 'runs', fail: 'fails top to bottom', note: 'rerun may change results', stale: 'out of date' };
 /** the codicons the sidebar draws as the (smaller) icons of the margin */
 const MarkOf: Record<string, CellMark> = { check: 'ok', error: 'fail', warning: 'note', info: 'note', history: 'stale' };
 
@@ -383,25 +385,30 @@ class CellOrderService implements vscode.CodeActionProvider {
 	private shown:           { readonly status: StatusText, readonly sections: readonly Section[], readonly view?: View } | undefined;
 	private readonly shownChanged = new vscode.EventEmitter<void>();
 	private readonly marks:  Record<CellMark, vscode.TextEditorDecorationType>;
+	/** the short text after each icon */
+	private readonly labels: vscode.TextEditorDecorationType;
 	/** the lines of the margin icons, by kind, for the tests */
 	private marked:          Record<CellMark, number[]> = { ok: [], fail: [], note: [], stale: [] };
 
 	constructor(context: vscode.ExtensionContext, output: vscode.OutputChannel) {
 		this.output = output;
 		this.status.command = 'vscode-flowr.cellOrder.show';
+		// at the end of the first line of a cell, as a lens: VS Code shows hovers over the text only, never over the margin
 		const mark = (icon: CellMark, ruler?: string) => vscode.window.createTextEditorDecorationType({
-			gutterIconPath: vscode.Uri.joinPath(context.extensionUri, 'resources', 'cells', `${icon}.svg`),
-			gutterIconSize: '60%',
+			after: { contentIconPath: vscode.Uri.joinPath(context.extensionUri, 'resources', 'cells', `${icon}.svg`), width: '0.9em', height: '0.9em', margin: '0 0 0 1.5em', textDecoration: 'none; vertical-align: -0.1em' },
 			...ruler ? { overviewRulerColor: new vscode.ThemeColor(ruler), overviewRulerLane: vscode.OverviewRulerLane.Left } : {}
 		});
 		this.marks = { ok: mark('ok'), fail: mark('fail', 'editorError.foreground'), note: mark('note', 'editorWarning.foreground'), stale: mark('stale', 'editorInfo.foreground') };
+		this.labels = vscode.window.createTextEditorDecorationType({
+			after: { color: new vscode.ThemeColor('editorCodeLens.foreground'), margin: '0 0 0 0.5em', textDecoration: 'none; font-size: 0.9em; font-family: var(--vscode-font-family)' }
+		});
 		const tree = vscode.window.createTreeView(CellOrderViewId, { treeDataProvider: new CellOrderTree(this.shownChanged.event, () => this.shown, vscode.Uri.joinPath(context.extensionUri, 'resources', 'cells')) });
 		const describeTree = () => {
 			tree.message = this.shown ? undefined : 'Open an R Markdown, Quarto, Sweave, `# %%` or Jupyter notebook, or a script whose files read of each other, to see whether its cells run in order.';
 			tree.description = this.shown?.status.text.replace(/\$\([^)]*\)\s*/g, '');
 		};
 		describeTree();
-		context.subscriptions.push(tree, this.shownChanged, ...Object.values(this.marks), this.shownChanged.event(describeTree),
+		context.subscriptions.push(tree, this.shownChanged, ...Object.values(this.marks), this.labels, this.shownChanged.event(describeTree),
 			vscode.window.onDidChangeVisibleTextEditors(() => this.decorate()));
 		const refresher = new ConfigurableRefresher({
 			name:             'Cell Order',
@@ -540,7 +547,7 @@ class CellOrderService implements vscode.CodeActionProvider {
 		}
 	}
 
-	/** an icon in the margin at the start of each cell: it runs, it fails top to bottom, a rerun changes its result, or its last run is out of date */
+	/** an icon with a short text at the end of the first line of each cell: it runs, it fails top to bottom, a rerun changes its result, or its last run is out of date */
 	private decorate() {
 		const view = this.shown?.view;
 		const byMark: Record<CellMark, Map<vscode.TextEditor, vscode.DecorationOptions[]>> = { ok: new Map(), fail: new Map(), note: new Map(), stale: new Map() };
@@ -561,7 +568,7 @@ class CellOrderService implements vscode.CodeActionProvider {
 				const hover = new vscode.MarkdownString([`**flowR, cell ${cell + 1}**`, IconNotes[kind], ...says.map(t => `- ${t}`)].join('\n\n'));
 				for(const editor of vscode.window.visibleTextEditors.filter(e => e.document === target)) {
 					const list = byMark[kind].get(editor) ?? [];
-					// VS Code shows the hover of a decoration over its text only, so it spans the first line of the cell
+					// the hover shows over the icon, its text and the first line of the cell
 					list.push({ range: editor.document.lineAt(Math.min(line, editor.document.lineCount - 1)).range, hoverMessage: hover });
 					byMark[kind].set(editor, list);
 				}
@@ -572,6 +579,7 @@ class CellOrderService implements vscode.CodeActionProvider {
 			for(const kind of Object.keys(this.marks) as CellMark[]) {
 				editor.setDecorations(this.marks[kind], byMark[kind].get(editor) ?? []);
 			}
+			editor.setDecorations(this.labels, (Object.keys(byMark) as CellMark[]).flatMap(kind => (byMark[kind].get(editor) ?? []).map(({ range }) => ({ range, renderOptions: { after: { contentText: MarkLabels[kind] } } }))));
 		}
 	}
 

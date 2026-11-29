@@ -2,7 +2,7 @@
 
 Files for trying out the extension's notebook cell support by hand. Open `notebooks.code-workspace` (the launch configuration "Run Extension on Notebook Examples" does this). Each project is a workspace folder of its own, since the file order covers the files of one folder.
 
-Each notebook shows its state in three places: the status bar, the **Notebook Cells** entry in the flowR sidebar, and an icon in the margin at each cell. A check means the cell runs with what the cells above it provide; a red cross means it fails when the notebook runs top to bottom; a warning triangle means running it again changes its result; a clock means its last run is out of date. Hover over the first line of a cell for the reason; the entries of the sidebar say what their icons mean on hover.
+Each notebook shows its state in three places: the status bar, the **Notebook Cells** entry in the flowR sidebar, and an icon with a short text at the end of the first line of each cell. A check means the cell runs with what the cells above it provide; a red cross means it fails when the notebook runs top to bottom; a repeat arrow means running it again changes its result; a clock means its last run is out of date. Hover over the icon for the reason; the entries of the sidebar say what their icons mean on hover.
 
 | File | What to expect |
 | --- | --- |
