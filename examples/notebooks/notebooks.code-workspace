@@ -1,0 +1,7 @@
+{
+	"folders": [
+		{ "name": "notebook cells", "path": "cells" },
+		{ "name": "project without main.R", "path": "project-without-main" },
+		{ "name": "project with main.R", "path": "project-with-main" }
+	]
+}

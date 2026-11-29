@@ -1,0 +1,30 @@
+---
+title: "Reruns change results"
+---
+
+These chunks run top to bottom, but running some of them again changes what they compute.
+Expect warning marks and notes under "Reruns change results".
+
+```{r counter}
+count <- 0
+```
+
+```{r accumulates}
+# builds on its own last result: each rerun adds one more
+count <- count + 1
+```
+
+```{r a}
+threshold <- 10
+```
+
+```{r b}
+threshold <- 20
+```
+
+```{r competes}
+# gets the threshold of whichever of the two chunks above ran last
+big <- mtcars[mtcars$mpg > threshold, ]
+```
+
+The plot that a rerun draws on once more is in `reruns.R`: knitr starts a new plot in each chunk, so chunks cannot draw on each other's plots.

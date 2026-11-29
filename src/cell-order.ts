@@ -239,6 +239,20 @@ const plural = (n: number, noun: string) => `${n} ${noun}${n === 1 ? '' : 's'}`;
 const noOrder = ({ cycle }: CellOrderAnswer) => `No order lets every cell run${cycle ? `: cells ${cycle.cells.map(i => i + 1).join(', ')} need each other` : ''}`;
 const markdownList = (title: string, lines: readonly string[]) => lines.length > 0 ? `**${title}**\n\n${lines.map(l => `- ${l}`).join('\n')}\n\n` : '';
 
+/** a line of the cell order status: clicking it reveals its cell or file, or carries out its action */
+export interface Entry {
+	readonly label:   string
+	readonly detail?: string
+	readonly icon?:   string
+	readonly run?:    () => unknown
+}
+
+export interface Section {
+	readonly label:   string
+	readonly icon:    string
+	readonly entries: readonly Entry[]
+}
+
 /** what the status bar says, and its tooltip in markdown */
 export interface StatusText {
 	readonly text:    string
@@ -281,6 +295,48 @@ export function projectStatus({ facts, entry, order }: ProjectView): StatusText 
 	};
 }
 
+type CellMark = 'ok' | 'fail' | 'note' | 'stale';
+const CellOrderViewId = 'flowr-cell-order';
+
+type CellNode = { readonly kind: 'status', readonly status: StatusText } | { readonly kind: 'section', readonly section: Section } | { readonly kind: 'entry', readonly entry: Entry };
+
+/** the sidebar entry: the status as in the status bar, with what it says section by section, as the playground shows it */
+class CellOrderTree implements vscode.TreeDataProvider<CellNode> {
+	constructor(readonly onDidChangeTreeData: vscode.Event<void>, private readonly shown: () => { readonly status: StatusText, readonly sections: readonly Section[] } | undefined) {}
+
+	getChildren(node?: CellNode): CellNode[] {
+		const shown = this.shown();
+		if(!shown) {
+			return [];
+		} else if(!node) {
+			return [{ kind: 'status', status: shown.status }, ...shown.sections.map(section => ({ kind: 'section' as const, section }))];
+		}
+		return node.kind === 'section' ? node.section.entries.map(entry => ({ kind: 'entry' as const, entry })) : [];
+	}
+
+	getTreeItem(node: CellNode): vscode.TreeItem {
+		if(node.kind === 'status') {
+			const icon = /^\$\(([^)]+)\)/.exec(node.status.text)?.[1] ?? 'info';
+			const item = new vscode.TreeItem(node.status.text.replace(/\$\([^)]*\)\s*/g, ''));
+			item.iconPath = new vscode.ThemeIcon(icon, new vscode.ThemeColor(icon === 'check' ? 'testing.iconPassed' : 'testing.iconFailed'));
+			item.tooltip = new vscode.MarkdownString(node.status.tooltip);
+			item.command = { title: 'Show Cell Order Details', command: 'vscode-flowr.cellOrder.show' };
+			return item;
+		} else if(node.kind === 'section') {
+			const item = new vscode.TreeItem(node.section.label, vscode.TreeItemCollapsibleState.Expanded);
+			item.iconPath = new vscode.ThemeIcon(node.section.icon);
+			item.description = `${node.section.entries.length}`;
+			return item;
+		}
+		const { entry } = node;
+		const item = new vscode.TreeItem(entry.label);
+		item.tooltip = entry.detail ? `${entry.label}\n\n${entry.detail}` : entry.label;
+		item.iconPath = entry.icon ? new vscode.ThemeIcon(entry.icon, entry.icon === 'error' ? new vscode.ThemeColor('testing.iconFailed') : undefined) : undefined;
+		item.command = entry.run ? { title: entry.label, command: 'vscode-flowr.internal.cellOrder.run', arguments: [entry] } : undefined;
+		return item;
+	}
+}
+
 class CellOrderService implements vscode.CodeActionProvider {
 	private readonly status = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 50);
 	private readonly diagnostics = vscode.languages.createDiagnosticCollection(Source);
@@ -294,10 +350,30 @@ class CellOrderService implements vscode.CodeActionProvider {
 	private readonly output: vscode.OutputChannel;
 	private ticket = 0;
 	private timer:           NodeJS.Timeout | undefined;
+	/** what the status bar, the sidebar and the margin show now */
+	private shown:           { readonly status: StatusText, readonly sections: readonly Section[], readonly view?: View } | undefined;
+	private readonly shownChanged = new vscode.EventEmitter<void>();
+	private readonly marks:  Record<CellMark, vscode.TextEditorDecorationType>;
+	/** the lines of the margin icons, by kind, for the tests */
+	private marked:          Record<CellMark, number[]> = { ok: [], fail: [], note: [], stale: [] };
 
 	constructor(context: vscode.ExtensionContext, output: vscode.OutputChannel) {
 		this.output = output;
 		this.status.command = 'vscode-flowr.cellOrder.show';
+		const mark = (icon: CellMark, ruler?: string) => vscode.window.createTextEditorDecorationType({
+			gutterIconPath: vscode.Uri.joinPath(context.extensionUri, 'resources', 'cells', `${icon}.svg`),
+			gutterIconSize: '80%',
+			...ruler ? { overviewRulerColor: new vscode.ThemeColor(ruler), overviewRulerLane: vscode.OverviewRulerLane.Left } : {}
+		});
+		this.marks = { ok: mark('ok'), fail: mark('fail', 'editorError.foreground'), note: mark('note', 'editorWarning.foreground'), stale: mark('stale', 'editorInfo.foreground') };
+		const tree = vscode.window.createTreeView(CellOrderViewId, { treeDataProvider: new CellOrderTree(this.shownChanged.event, () => this.shown) });
+		const describeTree = () => {
+			tree.message = this.shown ? undefined : 'Open an R Markdown, Quarto, Sweave, `# %%` or Jupyter notebook, or a script whose files read of each other, to see whether its cells run in order.';
+			tree.description = this.shown?.status.text.replace(/\$\([^)]*\)\s*/g, '');
+		};
+		describeTree();
+		context.subscriptions.push(tree, this.shownChanged, ...Object.values(this.marks), this.shownChanged.event(describeTree),
+			vscode.window.onDidChangeVisibleTextEditors(() => this.decorate()));
 		const refresher = new ConfigurableRefresher({
 			name:             'Cell Order',
 			keys:             LinterRefresherConfigKeys,
@@ -333,6 +409,12 @@ class CellOrderService implements vscode.CodeActionProvider {
 				}
 			}));
 		registerCommand(context, 'vscode-flowr.cellOrder.show', () => this.show());
+		context.subscriptions.push(vscode.commands.registerCommand('vscode-flowr.internal.cellOrder.run', (entry?: Entry) => entry?.run?.()),
+			vscode.commands.registerCommand('vscode-flowr.internal.cellOrder.shown', () => this.shown && {
+				status:   this.shown.status.text,
+				sections: this.shown.sections.map(s => ({ label: s.label, entries: s.entries.map(e => e.label) })),
+				marks:    this.marked
+			}));
 		registerCommand(context, 'vscode-flowr.cellOrder.affected', () => this.affected());
 		registerCommand(context, Reorder, async(withText?: boolean) => {
 			const view = await this.current();
@@ -376,17 +458,17 @@ class CellOrderService implements vscode.CodeActionProvider {
 				if(nb) {
 					this.views.delete(nb.document.uri.toString());
 				}
-				this.status.hide();
+				this.hide();
 				return;
 			}
 			const view = { nb, answer: found.answer, texts: found.answer.texts };
 			this.views.set(nb.document.uri.toString(), view);
-			this.showText(notebookStatus(view));
+			this.display(notebookStatus(view), this.notebookSections(view), view);
 			await this.notes(view);
 			this.itemsChanged.fire();
 		} catch(e) {
 			this.output.appendLine(`[Cell Order] ${(e as Error).message}`);
-			this.status.hide();
+			this.hide();
 		}
 	}
 
@@ -399,7 +481,7 @@ class CellOrderService implements vscode.CodeActionProvider {
 		this.projectDiagnostics.clear();
 		const status = project && projectStatus(project);
 		if(!project || !status) {
-			this.status.hide();
+			this.hide();
 			return;
 		}
 		for(const finding of project.findings) {
@@ -408,7 +490,57 @@ class CellOrderService implements vscode.CodeActionProvider {
 				this.projectDiagnostics.set(vscode.Uri.file(file), [lintDiagnostic('project-entry-point', finding, finding.loc, rangeToVscodeRange(SourceLocation.getRange(finding.loc)))]);
 			}
 		}
+		this.display(status, this.projectSections(project));
+	}
+
+	private display(status: StatusText, sections: readonly Section[], view?: View) {
+		this.shown = { status, sections, view };
 		this.showText(status);
+		this.shownChanged.fire();
+		this.decorate();
+	}
+
+	private hide() {
+		this.status.hide();
+		if(this.shown) {
+			this.shown = undefined;
+			this.shownChanged.fire();
+			this.decorate();
+		}
+	}
+
+	/** an icon in the margin at the start of each cell: it runs, it fails top to bottom, a rerun changes its result, or its last run is out of date */
+	private decorate() {
+		const view = this.shown?.view;
+		const byMark: Record<CellMark, Map<vscode.TextEditor, vscode.DecorationOptions[]>> = { ok: new Map(), fail: new Map(), note: new Map(), stale: new Map() };
+		if(view) {
+			const { nb, answer, texts } = view;
+			const failing = answer.failures.filter(f => f.missing.some(m => !m.soft));
+			answer.cells.forEach((facts, cell) => {
+				const failure = failing.findIndex(f => f.cell === cell);
+				const state = texts.states.find(st => st.cell === cell);
+				const hazards = answer.hazards.flatMap((h, i) => h.cell === cell ? [texts.hazards[i]] : []);
+				const [kind, says]: [CellMark, string[]] = failure >= 0 ? ['fail', [texts.failures[failure]]]
+					: state?.issue ? ['fail', [`${state.label}: ${state.reason}`]]
+						: state ? ['stale', [`${state.label}: ${state.reason}`]]
+							: hazards.length > 0 ? ['note', hazards]
+								: ['ok', ['runs with what the cells above it provide']];
+				const target = nb.notebook ? nb.cells[cell]?.document : nb.document;
+				const line = nb.notebook ? 0 : startLine(facts) - 1;
+				const hover = new vscode.MarkdownString([`**flowR, cell ${cell + 1}**`, ...says.map(t => `- ${t}`)].join('\n\n'));
+				for(const editor of vscode.window.visibleTextEditors.filter(e => e.document === target)) {
+					const list = byMark[kind].get(editor) ?? [];
+					list.push({ range: new vscode.Range(line, 0, line, 0), hoverMessage: hover });
+					byMark[kind].set(editor, list);
+				}
+			});
+		}
+		this.marked = Object.fromEntries((Object.keys(byMark) as CellMark[]).map(kind => [kind, [...byMark[kind].values()].flat().map(d => d.range.start.line)])) as Record<CellMark, number[]>;
+		for(const editor of vscode.window.visibleTextEditors) {
+			for(const kind of Object.keys(this.marks) as CellMark[]) {
+				editor.setDecorations(this.marks[kind], byMark[kind].get(editor) ?? []);
+			}
+		}
 	}
 
 	private showText({ text, tooltip }: StatusText) {
@@ -467,56 +599,59 @@ class CellOrderService implements vscode.CodeActionProvider {
 
 	private async show() {
 		const project = activeProject() && this.project;
-		if(project) {
-			return this.showProject(project);
-		}
-		const view = await this.current();
-		if(!view) {
+		const view = project ? undefined : await this.current();
+		const sections = project ? this.projectSections(project) : view && this.notebookSections(view);
+		if(!sections) {
 			return;
 		}
-		const { answer, nb, texts } = view;
-		const facts = answer.cells;
-		type Item = vscode.QuickPickItem & { cell?: CellIndex, run?: () => unknown };
-		const section = (label: string, items: Item[]): Item[] => items.length > 0 ? [{ label, kind: vscode.QuickPickItemKind.Separator }, ...items] : [];
-		const order = answer.firstOrder;
-		const failing = answer.failures.filter(f => f.missing.some(m => !m.soft));
-		const reorders: Item[] = failing.length === 0 || !order ? [] : [
-			{ label: '$(arrow-swap) Reorder the cells to run top to bottom', run: () => reorder(view) },
-			...nb.notebook ? [] : [{ label: '$(arrow-swap) Reorder the cells with the text above each', run: () => reorder(view, true) }]
-		];
-		const items: Item[] = [
-			...section('Wrong order', failing.map((f, i) => ({ label: texts.failures[i], cell: f.cell }))),
-			...section('Reruns change results', answer.hazards.map((h, i) => ({ label: texts.hazards[i], cell: h.cell }))),
-			...section('Runs that are not reproducible', texts.states.filter(s => s.issue).map(s => ({ label: `cell ${s.cell + 1}: ${s.label}`, detail: s.reason, cell: s.cell }))),
-			...section('Cell details', texts.links.map(label => ({ label }))),
-			...section('Working order', order ? [{ label: `Cells ${order.map(i => i + 1).join(', ')}` }, ...reorders]
-				: [{ label: noOrder(answer) }, ...answer.cycle?.split ? [{ label: '$(split-horizontal) Move a statement into a cell of its own', run: () => split(view) }] : []])
-		];
-		const picked = await vscode.window.showQuickPick(items, { title: 'flowR: Cell Order', placeHolder: this.status.text });
-		if(picked?.run) {
-			await picked.run();
-		} else if(picked?.cell !== undefined) {
-			reveal(nb, picked.cell, facts);
-		}
+		type Item = vscode.QuickPickItem & { entry?: Entry };
+		const items: Item[] = sections.flatMap(s => [{ label: s.label, kind: vscode.QuickPickItemKind.Separator }, ...s.entries.map(e => ({ label: e.icon ? `$(${e.icon}) ${e.label}` : e.label, detail: e.detail, entry: e }))]);
+		const picked = await vscode.window.showQuickPick(items, { title: project ? 'flowR: File Order' : 'flowR: Cell Order', placeHolder: this.status.text });
+		await picked?.entry?.run?.();
 	}
 
-	private async showProject({ facts, entry, order, findings }: ProjectView) {
-		type Item = vscode.QuickPickItem & { file?: string, run?: () => unknown };
+	/** what the status says of the cells of a notebook, section by section, as the sidebar and the quick pick show it */
+	notebookSections(view: View): Section[] {
+		const { answer, nb, texts } = view;
+		const facts = answer.cells;
+		const at = (cell: CellIndex) => () => reveal(nb, cell, facts);
+		const order = answer.firstOrder;
+		const failing = answer.failures.filter(f => f.missing.some(m => !m.soft));
+		const reorders: Entry[] = failing.length === 0 || !order ? [] : [
+			{ label: 'Reorder the cells to run top to bottom', icon: 'arrow-swap', run: () => reorder(view) },
+			...nb.notebook ? [] : [{ label: 'Reorder the cells with the text above each', icon: 'arrow-swap', run: () => reorder(view, true) }]
+		];
+		return [
+			{ label: 'Wrong order', icon: 'error', entries: failing.map((f, i) => ({ label: texts.failures[i], icon: 'error', run: at(f.cell) })) },
+			{ label: 'Reruns change results', icon: 'warning', entries: answer.hazards.map((h, i) => ({ label: texts.hazards[i], icon: 'info', run: at(h.cell) })) },
+			{ label: 'Runs that are not reproducible', icon: 'history', entries: texts.states.filter(s => s.issue).map(s => ({ label: `cell ${s.cell + 1}: ${s.label}`, detail: s.reason, icon: 'history', run: at(s.cell) })) },
+			{ label:   'Working order', icon:    'list-ordered', entries: order
+				? [{ label: `cells ${order.map(i => i + 1).join(', ')}` }, ...reorders]
+				: [{ label: noOrder(answer), icon: 'error' }, ...answer.cycle?.split ? [{ label: 'Move a statement into a cell of its own', icon: 'split-horizontal', run: () => split(view) }] : []] },
+			{ label: 'Cell details', icon: 'references', entries: CellOrder.links(facts).map((l, i) => ({ label: texts.links[i], icon: 'arrow-up', run: at(l.cell) })) },
+			{ label:   'Diagrams', icon:    'graph', entries: [
+				{ label: 'Show the cell dependency graph', icon: 'graph', run: () => vscode.commands.executeCommand('vscode-flowr.cell-graph') },
+				{ label: 'Show the cell order tree', icon: 'type-hierarchy', run: () => vscode.commands.executeCommand('vscode-flowr.cell-orders') }
+			] }
+		].filter(s => s.entries.length > 0);
+	}
+
+	/** what the status says of the files of a project, section by section */
+	projectSections({ facts, entry, order, findings }: ProjectView): Section[] {
 		const name = fileNamer(facts);
 		const fixes = findings.flatMap(f => f.quickFix ?? []);
-		const items: Item[] = [
-			{ label: entry ? `${baseName(entry)} says in which order the files run` : 'No file says in which order the files run', kind: vscode.QuickPickItemKind.Separator },
-			...(order ?? facts.map((_, i) => i)).map(i => ({ label: name(i), description: facts[i].cell.file, file: facts[i].cell.file })),
-			{ label: 'File details', kind: vscode.QuickPickItemKind.Separator },
-			...CellOrder.describeLinks(facts, name).map(label => ({ label })),
-			...fixes.length > 0 ? [{ label: `$(new-file) ${fixes[0].description}`, run: () => this.addEntry(fixes) }] : []
-		];
-		const picked = await vscode.window.showQuickPick(items, { title: 'flowR: File Order', placeHolder: this.status.text });
-		if(picked?.run) {
-			await picked.run();
-		} else if(picked?.file) {
-			await vscode.window.showTextDocument(vscode.Uri.file(picked.file));
-		}
+		const open = (file: string | undefined) => () => file && vscode.window.showTextDocument(vscode.Uri.file(file));
+		return [
+			{ label:   entry ? `${baseName(entry)} says in which order the files run` : order ? 'No file says in which order the files run, but this order works' : 'No order lets every file run', icon:    'list-ordered', entries: [
+				...(order ?? facts.map((_, i) => i)).map(i => ({ label: name(i), detail: facts[i].cell.file, icon: 'file', run: open(facts[i].cell.file) })),
+				...fixes.length > 0 ? [{ label: fixes[0].description, icon: 'new-file', run: () => this.addEntry(fixes) }] : []
+			] },
+			{ label: 'File details', icon: 'references', entries: CellOrder.links(facts).map((l, i) => ({ label: CellOrder.describeLinks(facts, name)[i], icon: 'arrow-up', run: open(facts[l.cell].cell.file) })) },
+			{ label:   'Diagrams', icon:    'graph', entries: [
+				{ label: 'Show the file dependency graph', icon: 'graph', run: () => vscode.commands.executeCommand('vscode-flowr.file-graph') },
+				{ label: 'Show the file order tree', icon: 'type-hierarchy', run: () => vscode.commands.executeCommand('vscode-flowr.file-orders') }
+			] }
+		].filter(s => s.entries.length > 0);
 	}
 
 	/** carries out the fix of `project-entry-point`, adding the main.R that runs the files */

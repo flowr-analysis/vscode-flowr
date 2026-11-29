@@ -156,6 +156,18 @@ suite('dependencies', () => {
 	});
 
 	// typing a new library() line must be reflected in the view - the analyzer is keyed by document version, not served stale
+	test('shows a file opened while another one is analyzed, without an edit', async() => {
+		await vscode.commands.executeCommand('flowr-dependencies.focus');
+		await openTestFile('plots-example.R');
+		await openTestFile('dep-edit-example.R');
+		let labels = '';
+		for(let i = 0; i < 150 && !labels.includes('alpha'); i++) {
+			await new Promise(resolve => setTimeout(resolve, 200));
+			labels = JSON.stringify(simplifyDependencies(await vscode.commands.executeCommand<Dependency[] | undefined>('vscode-flowr.internal.dependencyView.shown')));
+		}
+		assert.ok(labels.includes('alpha'), labels);
+	});
+
 	test('reflects edits: a newly typed library() appears', async() => {
 		const editor = await openTestFile('dep-edit-example.R');
 		const libraryLabels = (deps: Dependency[] | undefined) =>

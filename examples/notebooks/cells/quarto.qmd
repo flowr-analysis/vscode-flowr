@@ -1,0 +1,26 @@
+---
+title: "Quarto with chunk options"
+---
+
+Chunk options written as `#|` comments: the chunk with `eval: false` does not run, so it provides nothing.
+
+```{r}
+#| label: fit
+model <- lm(mpg ~ wt, data = cars_used)
+```
+
+```{r}
+#| label: skipped
+#| eval: false
+cars_used <- mtcars[1:10, ]
+```
+
+```{r}
+#| label: data
+cars_used <- mtcars
+```
+
+```{r}
+#| label: report
+summary(model)
+```

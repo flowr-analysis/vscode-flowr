@@ -12,6 +12,7 @@ esbuild.js
 .vscode-test.mjs
 eslint.config.mjs
 test-workspace/
+examples/
 media/
 .githooks/
 .github/

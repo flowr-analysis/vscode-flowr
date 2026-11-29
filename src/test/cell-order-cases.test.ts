@@ -327,7 +327,8 @@ suite('cell order counterexamples', () => {
 				if(fixes.length > 0 && !p.nested) {
 					const document = await vscode.workspace.openTextDocument(vscode.Uri.file(path.join(dir, Object.keys(p.files)[0])));
 					assert.ok(await vscode.workspace.applyEdit(quickFixEdit(document, fixes)));
-					await vscode.workspace.saveAll(false);
+					/* only the files of this project: saving all would also save the fixtures other tests left edited */
+					await Promise.all(vscode.workspace.textDocuments.filter(d => d.isDirty && d.uri.fsPath.startsWith(dir)).map(d => d.save()));
 					const fixed = await session.withProject(dir, analyzer => projectView(analyzer, dir));
 					assert.ok(fixed?.entry, `no entry after the fix: ${fs.readdirSync(dir, { recursive: true }).join(', ')}`);
 					assert.deepStrictEqual(fixed.findings, []);

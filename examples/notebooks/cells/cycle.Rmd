@@ -1,0 +1,15 @@
+---
+title: "Cells that need each other"
+---
+
+Each chunk reads what the other defines, so no order runs both.
+Expect "cells in a cycle" and the quick fix that moves `z <- 2` into a chunk of its own.
+
+```{r first}
+z <- 2
+y <- x + 1
+```
+
+```{r second}
+x <- z
+```

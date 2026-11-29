@@ -57,6 +57,21 @@ suite('cell order', () => {
 		assert.ok(notes[0].message.includes('rerun cell 1 first'), notes[0].message);
 	});
 
+	test('the sidebar and the margin show the status of each cell', async() => {
+		await openTestFile('cell-margin-example.Rmd');
+		type Shown = { status: string, sections: { label: string, entries: string[] }[], marks: Record<string, number[]> };
+		let shown: Shown | undefined;
+		for(let i = 0; i < 100 && !shown?.marks.fail.length; i++) {
+			await new Promise(resolve => setTimeout(resolve, 200));
+			shown = await vscode.commands.executeCommand<Shown | undefined>('vscode-flowr.internal.cellOrder.shown');
+		}
+		assert.ok(shown, 'no cell order status');
+		assert.match(shown.status, /out of order/);
+		assert.ok(shown.sections.some(s => s.label === 'Wrong order' && s.entries.length > 0), JSON.stringify(shown.sections));
+		assert.ok(shown.sections.some(s => s.entries.includes('Reorder the cells to run top to bottom')), JSON.stringify(shown.sections));
+		assert.deepStrictEqual(Object.fromEntries(Object.entries(shown.marks).map(([k, v]) => [k, [...v].sort((a, b) => a - b)])), { ok: [4], fail: [0, 8], note: [], stale: [] });
+	});
+
 	test('a quick fix in another file creates that file', async() => {
 		const editor = await openTestFile('example.R');
 		const folder = vscode.workspace.workspaceFolders?.[0];

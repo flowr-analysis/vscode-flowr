@@ -1430,6 +1430,11 @@
           "name": "Overview"
         },
         {
+          "id": "flowr-cell-order",
+          "icon": "$(list-ordered)",
+          "name": "Notebook Cells"
+        },
+        {
           "id": "flowr-sigdb",
           "icon": "$(database)",
           "name": "Signature Database",
@@ -1494,7 +1499,7 @@
     "watch-web": "webpack --watch"
   },
   "dependencies": {
-    "@eagleoutice/flowr": "^2.17.14",
+    "@eagleoutice/flowr": "^2.17.15",
     "assert": "^2.1.0",
     "brotli-dec-wasm": "^2.3.2",
     "browserify-zlib": "^0.2.0",

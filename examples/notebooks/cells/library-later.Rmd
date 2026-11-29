@@ -1,0 +1,13 @@
+---
+title: "A package attached too late"
+---
+
+The first chunk calls `mutate` from dplyr, but `library(dplyr)` only comes in the second chunk.
+
+```{r clean}
+cars2 <- mutate(mtcars, kpl = mpg * 0.425)
+```
+
+```{r setup}
+library(dplyr)
+```

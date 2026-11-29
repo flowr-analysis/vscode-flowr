@@ -185,6 +185,7 @@ export function registerDependencyView(output: vscode.OutputChannel): { dispose:
 		provideFileDecoration:      uri => uri.scheme === GrayedScheme || unrelatedEntries.has(uri.toString()) ? { color: new vscode.ThemeColor('disabledForeground') } : undefined
 	});
 	const locate = vscode.commands.registerCommand('vscode-flowr.dependencyView.locate', () => locateInView(tv, data));
+	const shown = vscode.commands.registerCommand('vscode-flowr.internal.dependencyView.shown', () => data.getChildren());
 	const tv = vscode.window.createTreeView(
 		FlowrDependencyViewId,
 		{
@@ -257,6 +258,7 @@ export function registerDependencyView(output: vscode.OutputChannel): { dispose:
 		dispose: () => {
 			grayed.dispose();
 			locate.dispose();
+			shown.dispose();
 			reveal.dispose();
 			data.dispose();
 			disposeChange.dispose();
@@ -318,9 +320,11 @@ class FlowrDependencyTreeView implements vscode.TreeDataProvider<Dependency> {
 		this.output = output;
 
 		this.refresher = new ConfigurableRefresher({
-			name:            'Dependency View',
-			keys:            DependencyViewRefresherConfigKeys,
-			refreshCallback: async() => {
+			name:             'Dependency View',
+			keys:             DependencyViewRefresherConfigKeys,
+			// refresh() skips unchanged text itself, and must be retried when it skipped for another reason (busy, hidden)
+			shouldUpdateHook: () => true,
+			refreshCallback:  async() => {
 				/* Gets called when the analysis should be refreshed */
 				await this.refresh();
 			},
@@ -383,11 +387,14 @@ class FlowrDependencyTreeView implements vscode.TreeDataProvider<Dependency> {
 	}
 
 	private working = false;
+	private pendingRefresh: boolean | 'force' = false;
 	/** when the current refresh started, used to recover from a wedged `working` flag (see {@link refresh}) */
 	private workingSince = 0;
-	private textBuffer: RotaryBuffer<[{ content: string, path: string }, { dep: DependenciesQueryResult, loc: LocationMapQueryResult, ast?: NormalizedAst, dfi?: DataflowInformation }]> = new RotaryBuffer(0);
+	private textBuffer:     RotaryBuffer<[{ content: string, path: string }, { dep: DependenciesQueryResult, loc: LocationMapQueryResult, ast?: NormalizedAst, dfi?: DataflowInformation }]> = new RotaryBuffer(0);
 	private lastText = '';
 	private lastFile = '';
+	/** the text flowR last failed on, not to retry it on every tick */
+	private failedText:     string | undefined;
 
 	/** shows why the view may be stale or incomplete next to its title (cleared with `undefined`) */
 	private setProblem(problem: string | undefined) {
@@ -401,6 +408,10 @@ class FlowrDependencyTreeView implements vscode.TreeDataProvider<Dependency> {
 		if(this.working && (force || Date.now() - this.workingSince > 15_000)) {
 			this.working = false;
 		}
+		if(this.working && this.parent?.visible) {
+			// the refresher will not ask again for an unchanged document, so catch up once the running analysis is done
+			this.pendingRefresh ||= force ? 'force' : true;
+		}
 		if(!this.parent?.visible || !vscode.window.activeTextEditor || this.working || (!force && !isRTypeLanguage(vscode.window.activeTextEditor?.document))) {
 			if(force) {
 				this.output.appendLine('[Dependency View] Do not force refresh (visible: ' + this.parent?.visible + ', working: ' + this.working + ', language: ' + vscode.window.activeTextEditor?.document.languageId + ')');
@@ -413,7 +424,7 @@ class FlowrDependencyTreeView implements vscode.TreeDataProvider<Dependency> {
 		const document = vscode.window.activeTextEditor?.document;
 		const text = textFingerprint(document?.getText());
 		const file = document?.uri.fsPath;
-		if(!force && text === this.lastText && file === this.lastFile) {
+		if(!force && file === this.lastFile && (text === this.lastText || text === this.failedText)) {
 			if(isVerbose()) {
 				this.output.appendLine('[Dependency View] Do not refresh (no change)');
 			}
@@ -449,6 +460,7 @@ class FlowrDependencyTreeView implements vscode.TreeDataProvider<Dependency> {
 						if(keep) {
 							// keep the old tree but forget the fingerprint, so the next edit re-analyzes instead of being deduped
 							this.lastText = '';
+							this.failedText = text;
 							return;
 						} else {
 							this.activeDependencies = emptyDependencies;
@@ -475,7 +487,13 @@ class FlowrDependencyTreeView implements vscode.TreeDataProvider<Dependency> {
 			this.output.appendLine((e as Error).stack ?? '');
 		} finally {
 			this.working = false;
-			setTimeout(() => void this.reveal(), 0);
+			const pending = this.pendingRefresh;
+			this.pendingRefresh = false;
+			if(pending) {
+				void this.refresh(pending === 'force');
+			} else {
+				setTimeout(() => void this.reveal(), 0);
+			}
 		}
 	}
 
