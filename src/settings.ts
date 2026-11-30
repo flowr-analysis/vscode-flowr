@@ -81,6 +81,8 @@ export enum Settings {
 	LinterAdaptiveBreak = 'linter.adaptiveCharacterLimit',
 
 	CellOrderEnabled = 'cellOrder.enabled',
+	CellOrderInlineStatus = 'cellOrder.inlineStatus',
+	CellOrderRunLenses = 'cellOrder.runLenses',
 
 	ValuesOnHover = 'values.hover',
 	ValuesHoverResolve = 'values.hover.resolve',

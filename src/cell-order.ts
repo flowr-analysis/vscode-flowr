@@ -20,6 +20,9 @@ const Source = 'flowr-cell-order';
 const Reorder = 'vscode-flowr.cellOrder.reorder';
 const Split = 'vscode-flowr.cellOrder.split';
 const RerunCommand = 'vscode-flowr.cellOrder.rerun';
+const RunAffectedCommand = 'vscode-flowr.cellOrder.runAffected';
+/** the R extension, whose lenses run the chunks of R Markdown, Quarto, Sweave and `# %%` cells, and whose `r.runChunks` runs given ranges in its R terminal */
+const RExtension = 'REditorSupport.r';
 
 /** a document or VS Code notebook whose cells depend on each other */
 interface Notebook {
@@ -107,6 +110,12 @@ export function runsOf(nb: Pick<Notebook, 'cells'>, edited: ReadonlySet<string>)
 export function rerunCells({ answer, texts }: Pick<View, 'answer' | 'texts'>): CellIndex[] {
 	const outdated = new Set(texts.states.filter(s => s.label === 'edited' || s.label === 'stale').map(s => s.cell));
 	return (answer.firstOrder ?? answer.cells.map((_, i) => i)).filter(i => outdated.has(i));
+}
+
+/** a chunk and the chunks that read from it, directly or through others, in an order they run in; only cells with a fence or marker, not inline code */
+export function withAffected(answer: Pick<CellOrderAnswer, 'cells' | 'firstOrder'>, cell: CellIndex): CellIndex[] {
+	const runs = new Set([cell, ...CellOrder.affected(answer.cells, [cell])]);
+	return (answer.firstOrder ?? answer.cells.map((_, i) => i)).filter(i => runs.has(i) && answer.cells[i].cell.head !== undefined);
 }
 
 const baseName = (path: string | undefined) => path?.split(/[\\/]/).pop() ?? '?';
@@ -461,6 +470,16 @@ class CellOrderService implements vscode.CodeActionProvider {
 			}));
 		registerCommand(context, 'vscode-flowr.cellOrder.affected', () => this.affected());
 		registerCommand(context, RerunCommand, () => this.rerun());
+		registerCommand(context, RunAffectedCommand, (uri?: vscode.Uri, cell?: CellIndex) => this.runAffected(uri, cell));
+		context.subscriptions.push(vscode.languages.registerCodeLensProvider([{ scheme: 'file' }, { scheme: 'untitled' }], {
+			onDidChangeCodeLenses: this.shownChanged.event,
+			provideCodeLenses:     document => this.runLenses(document)
+		}), vscode.workspace.onDidChangeConfiguration(e => {
+			if(e.affectsConfiguration(`vscode-flowr.${Settings.CellOrderInlineStatus}`) || e.affectsConfiguration(`vscode-flowr.${Settings.CellOrderRunLenses}`)) {
+				this.decorate();
+				this.shownChanged.fire();
+			}
+		}), vscode.extensions.onDidChange(() => this.shownChanged.fire()));
 		registerCommand(context, Reorder, async(withText?: boolean) => {
 			const view = await this.current();
 			return view && reorder(view, withText === true);
@@ -558,7 +577,7 @@ class CellOrderService implements vscode.CodeActionProvider {
 
 	/** an icon with a short text at the end of the first line of each cell: it runs, it fails top to bottom, a rerun changes its result, or its last run is out of date */
 	private decorate() {
-		const view = this.shown?.view;
+		const view = getConfig().get<boolean>(Settings.CellOrderInlineStatus, true) ? this.shown?.view : undefined;
 		const byMark: Record<CellMark, Map<vscode.TextEditor, vscode.DecorationOptions[]>> = { ok: new Map(), fail: new Map(), note: new Map(), stale: new Map() };
 		if(view) {
 			const { nb, answer, texts } = view;
@@ -630,6 +649,48 @@ class CellOrderService implements vscode.CodeActionProvider {
 			...text ? [{ text: `$(${text.issue ? 'error' : 'history'}) ${text.label}`, tooltip: text.reason, alignment: vscode.NotebookCellStatusBarAlignment.Left }] : [],
 			...rerun.length > 0 ? [{ text: `$(run-all) Rerun ${plural(rerun.length, 'affected cell')}`, tooltip: `Runs cells ${rerun.map(i => i + 1).join(', ')} in this order`, command: RerunCommand, alignment: vscode.NotebookCellStatusBarAlignment.Left }] : []
 		];
+	}
+
+	/** beside the lenses of the R extension on each chunk: run it with the chunks that read from it */
+	private runLenses(document: vscode.TextDocument): vscode.CodeLens[] {
+		const view = this.views.get(document.uri.toString());
+		if(!view || view.nb.notebook || !vscode.extensions.getExtension(RExtension) || !getConfig().get<boolean>(Settings.CellOrderRunLenses, true)) {
+			return [];
+		}
+		return view.answer.cells.flatMap((facts, cell) => {
+			const head = facts.cell.head;
+			const runs = head === undefined ? [] : withAffected(view.answer, cell);
+			if(head === undefined || runs.length < 2) {
+				return [];
+			}
+			const line = new vscode.Range(head - 1, 0, head - 1, 0);
+			return [new vscode.CodeLens(line, {
+				title:     `Run with ${plural(runs.length - 1, 'affected chunk')}`,
+				tooltip:   `flowR: runs chunks ${runs.map(i => i + 1).join(', ')} in this order in the R terminal, chunk ${cell + 1} and those that read from it`,
+				command:   RunAffectedCommand,
+				arguments: [document.uri, cell]
+			})];
+		});
+	}
+
+	/** runs a chunk and the chunks that read from it with the R extension, which sends the code of the active editor to its R terminal */
+	private async runAffected(uri: vscode.Uri | undefined, cell: CellIndex | undefined) {
+		const document = uri ? await vscode.workspace.openTextDocument(uri) : vscode.window.activeTextEditor?.document;
+		const view = document && this.views.get(document.uri.toString());
+		const at = view && (cell ?? view.answer.cells.findIndex(f => {
+			const line = vscode.window.activeTextEditor?.selection.active.line;
+			return line !== undefined && line + 1 >= startLine(f) && line + 1 <= (f.cell.tail ?? f.cell.to);
+		}));
+		if(!document || !view || at === undefined || at < 0) {
+			void vscode.window.showInformationMessage('flowR: Put the cursor in a chunk of an R Markdown, Quarto, Sweave or `# %%` file first.');
+			return;
+		} else if(!vscode.extensions.getExtension(RExtension)) {
+			void vscode.window.showInformationMessage('flowR: Running chunks needs the R extension (REditorSupport.r).');
+			return;
+		}
+		await vscode.window.showTextDocument(document);
+		const ranges = withAffected(view.answer, at).map(i => new vscode.Range(view.answer.cells[i].cell.from - 1, 0, view.answer.cells[i].cell.to - 1, document.lineAt(view.answer.cells[i].cell.to - 1).text.length));
+		await vscode.commands.executeCommand('r.runChunks', ranges);
 	}
 
 	/** runs the out-of-date cells of the active Jupyter notebook again, one after the other */

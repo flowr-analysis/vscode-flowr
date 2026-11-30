@@ -319,6 +319,11 @@
         "category": "flowR"
       },
       {
+        "command": "vscode-flowr.cellOrder.runAffected",
+        "title": "Run Chunk with the Chunks That Read from It (R Extension)",
+        "category": "flowR"
+      },
+      {
         "command": "vscode-flowr.cellOrder.rerun",
         "title": "Rerun Out-of-Date Notebook Cells",
         "category": "flowR",
@@ -951,6 +956,16 @@
           "type": "boolean",
           "default": true,
           "markdownDescription": "Show whether the cells of a notebook (R Markdown, Quarto, Sweave, Jupyter, or `# %%` cells) run top to bottom in the status bar, and for Jupyter notebooks which cells are stale, edited, or out of order. For a script in a workspace whose files read of each other, show whether a file such as `main.R` runs them in order."
+        },
+        "vscode-flowr.cellOrder.inlineStatus": {
+          "type": "boolean",
+          "default": true,
+          "markdownDescription": "Show an icon with a short text (\"runs\", \"fails top to bottom\", ...) at the end of the first line of each cell. Turn it off if another extension, such as Error Lens or the GitLens line blame, already writes there."
+        },
+        "vscode-flowr.cellOrder.runLenses": {
+          "type": "boolean",
+          "default": true,
+          "markdownDescription": "With the [R extension](https://marketplace.visualstudio.com/items?itemName=REditorSupport.r) installed, add \"Run with N affected chunks\" to its lenses (Run Chunk, Run Above, ...) above each chunk of R Markdown, Quarto, Sweave or `# %%` cells: it runs the chunk and the chunks that read from it in the R terminal, in an order they run in."
         },
         "vscode-flowr.linter.enabledRules": {
           "type": "array",

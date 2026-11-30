@@ -162,6 +162,8 @@ For R Markdown, Quarto, Sweave, `# %%` scripts and Jupyter notebooks, flowR rela
 
 In a Jupyter notebook, after you edit a cell that already ran, "Rerun N affected cells" (in the status bar of the cell, the notebook toolbar and the Notebook Cells view) runs that cell and every cell that reads from it again, in an order they run in.
 
+With the [R extension](https://marketplace.visualstudio.com/items?itemName=REditorSupport.r) installed, its lenses above each chunk (Run Chunk, Run Above, ...) gain "Run with N affected chunks": it runs the chunk and the chunks that read from it in the R terminal, in an order they run in (`vscode-flowr.cellOrder.runLenses`). If another extension such as Error Lens or the GitLens line blame already writes at the end of the line, turn the cell status there off with `vscode-flowr.cellOrder.inlineStatus`.
+
 For a plain script in a workspace whose files read of each other, the status bar instead shows how the files run together: whether a file such as `main.R`, a makefile, `_targets.R` or a package `DESCRIPTION` says in which order they run, or else an order that works. The `project-entry-point` linting rule offers a quick fix that creates a `main.R` sourcing the files in that order. "Show File Dependency Graph" and "Show File Order Tree" draw every file of the workspace with what it reads of the others. This needs the internal flowR engine, as it analyzes the files on disk.
 
 ### Slicing

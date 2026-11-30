@@ -3,7 +3,9 @@ import * as assert from 'assert';
 import { activateExtension, openTestFile } from './test-util';
 import type { WebviewCallbacks } from '../flowr/diagrams/diagram';
 import { quickFixEdit } from '../lint';
-import { rerunCells } from '../cell-order';
+import { rerunCells, withAffected } from '../cell-order';
+import { FlowrAnalyzerBuilder } from '@eagleoutice/flowr/project/flowr-analyzer-builder';
+import { FlowrInlineTextFile } from '@eagleoutice/flowr/project/context/flowr-file';
 
 const reorder = 'Reorder the cells to run top to bottom';
 
@@ -62,6 +64,16 @@ suite('cell order', () => {
 		const states = [{ cell: 0, label: 'stale' }, { cell: 1, label: 'repeated', issue: true }, { cell: 2, label: 'edited' }, { cell: 3, label: 'stale' }];
 		const view = { answer: { firstOrder: [2, 0, 1, 3], cells: [{}, {}, {}, {}] }, texts: { states } } as unknown as Parameters<typeof rerunCells>[0];
 		assert.deepStrictEqual(rerunCells(view), [2, 0, 3]);
+	});
+
+	test('a chunk runs with the chunks that read from it, not with inline code or unrelated chunks', async() => {
+		const analyzer = await new FlowrAnalyzerBuilder().setEngine('tree-sitter').build();
+		analyzer.addFile(new FlowrInlineTextFile('/tmp/affected.Rmd', '```{r}\nx <- 1\n```\n\nInline `r x`.\n\n```{r}\ny <- x + 1\n```\n\n```{r}\nw <- 5\n```\n\n```{r}\nz <- y * 2\n```\n'));
+		analyzer.addRequest({ request: 'file', content: '/tmp/affected.Rmd' });
+		const answer = (await analyzer.query([{ type: 'cell-order' }]))['cell-order'].results[0];
+		const chunks = answer.cells.flatMap((c, i) => c.cell.head === undefined ? [] : [i]);
+		assert.deepStrictEqual(withAffected(answer, chunks[0]), [chunks[0], chunks[1], chunks[3]]);
+		assert.deepStrictEqual(withAffected(answer, chunks[2]), [chunks[2]]);
 	});
 
 	test('the sidebar and the margin show the status of each cell', async() => {
