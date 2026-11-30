@@ -1,11 +1,12 @@
 import * as vscode from 'vscode';
 import type { NodeId } from '@eagleoutice/flowr/r-bridge/lang-4.x/ast/model/processing/node-id';
-import type { SourceRange } from '@eagleoutice/flowr/util/range';
+import { SourceRange } from '@eagleoutice/flowr/util/range';
 import type { SlicingCriterion, SlicingCriteria } from '@eagleoutice/flowr/slicing/criterion/parse';
 import type { Queries, QueryResults, SupportedQueryTypes } from '@eagleoutice/flowr/queries/query';
 import type { FlowrReplOptions } from '@eagleoutice/flowr/cli/repl/core';
 import type { NormalizedAst, ParentInformation } from '@eagleoutice/flowr/r-bridge/lang-4.x/ast/model/processing/decorate';
 import type { DataflowInformation } from '@eagleoutice/flowr/dataflow/info';
+import type { FlowrAnalyzer } from '@eagleoutice/flowr/project/flowr-analyzer';
 import { RNode } from '@eagleoutice/flowr/r-bridge/lang-4.x/ast/model/model';
 import type { DiagramSelectionMode } from './diagrams/diagram-definitions';
 import type { CfgSimplificationPassName } from '@eagleoutice/flowr/control-flow/cfg-simplification';
@@ -60,6 +61,8 @@ export interface FlowrSession {
 	retrieveCallgraphMermaid: (document: vscode.TextDocument, selections: readonly vscode.Selection[], selectionMode: DiagramSelectionMode, simplified?: boolean) => Promise<string>;
 	retrieveQuery:            <T extends SupportedQueryTypes>(document: vscode.TextDocument, query: Queries<T>) => Promise<{ result: QueryResults<T>, hasError: boolean, dfi?: DataflowInformation, ast?: NormalizedAst }>
 	runRepl:                  (output: Omit<FlowrReplOptions, 'parser'>) => Promise<void>
+	/** runs `work` on an analyzer of the project in `folder`, `undefined` if the session cannot analyze projects */
+	withProject?:             <T>(folder: string, work: (analyzer: FlowrAnalyzer) => Promise<T>) => Promise<T | undefined>
 }
 
 /** builds a fuzzy flowR location search for the symbol under `position` */
@@ -174,7 +177,7 @@ export function selectionsToNodeIds(root: (RNode<ParentInformation> | RNode<Pare
 			return;
 		}
 
-		const location = node.location ?? node.info.fullRange;
+		const location = SourceRange.ownFromNode(node);
 		if(location === undefined) {
 			return;
 		}

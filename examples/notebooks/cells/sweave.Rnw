@@ -1,0 +1,14 @@
+\documentclass{article}
+\begin{document}
+
+The first chunk reads the data of the second one.
+
+<<summary>>=
+print(summary(scores))
+@
+
+<<data>>=
+scores <- c(3, 5, 4, 2, 5)
+@
+
+\end{document}

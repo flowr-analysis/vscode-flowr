@@ -185,6 +185,7 @@ export function registerDependencyView(output: vscode.OutputChannel): { dispose:
 		provideFileDecoration:      uri => uri.scheme === GrayedScheme || unrelatedEntries.has(uri.toString()) ? { color: new vscode.ThemeColor('disabledForeground') } : undefined
 	});
 	const locate = vscode.commands.registerCommand('vscode-flowr.dependencyView.locate', () => locateInView(tv, data));
+	const shown = vscode.commands.registerCommand('vscode-flowr.internal.dependencyView.shown', () => data.getChildren());
 	const tv = vscode.window.createTreeView(
 		FlowrDependencyViewId,
 		{
@@ -257,6 +258,7 @@ export function registerDependencyView(output: vscode.OutputChannel): { dispose:
 		dispose: () => {
 			grayed.dispose();
 			locate.dispose();
+			shown.dispose();
 			reveal.dispose();
 			data.dispose();
 			disposeChange.dispose();
@@ -286,21 +288,21 @@ const emptyLocationMap: LocationMapQueryResult = { map: {
 	files: [],
 	ids:   {}
 }, '.meta': { timing: -1 } };
-export interface DependencyCategoryInfo { name: string, verb: string, icon: string, useReverseLinks?: boolean }
+export interface DependencyCategoryInfo { name: string, verb: string, icon: string, color: string, useReverseLinks?: boolean }
 /** the categories shown in the overview; `undeclared`/`unused` are deliberately excluded */
 export type DisplayedCategoryName = Exclude<DefaultDependencyCategoryName, 'undeclared' | 'unused'>;
 /** in the order of an analysis: set up, load data, transform it, analyze, check, then communicate the results */
 export const dependencyDisplayInfo: Record<DisplayedCategoryName, DependencyCategoryInfo> = {
-	'library':     { name: 'Libraries', verb: 'loads the library', icon: 'library' },
-	'remote':      { name: 'Remote Installs', verb: 'installs', icon: 'cloud-download' },
-	'source':      { name: 'Sourced Scripts', verb: 'sources the script', icon: 'file-code' },
-	'read':        { name: 'Imported Data', verb: 'imports the data', icon: 'file-text' },
-	'transform':   { name: 'Data Transformations', verb: 'transforms the data', icon: 'filter' },
-	'statistics':  { name: 'Statistical Tests', verb: 'performs statistical test', icon: 'search' },
-	'test':        { name: 'Tests', verb: 'tests for', icon: 'beaker' },
-	'visualize':   { name: 'Visualizations', verb: 'visualizes the data', icon: 'graph', useReverseLinks: true },
-	'write':       { name: 'Outputs', verb: 'produces the output', icon: 'new-file' },
-	'interactive': { name: 'Interactive Calls', verb: 'needs an interactive session for', icon: 'person' }
+	'library':     { name: 'Libraries', verb: 'loads the library', icon: 'library', color: 'green' },
+	'remote':      { name: 'Remote Installs', verb: 'installs', icon: 'cloud-download', color: 'teal' },
+	'source':      { name: 'Sourced Scripts', verb: 'sources the script', icon: 'file-code', color: 'light green' },
+	'read':        { name: 'Imported Data', verb: 'imports the data', icon: 'file-text', color: 'blue' },
+	'transform':   { name: 'Data Transformations', verb: 'transforms the data', icon: 'filter', color: 'light blue' },
+	'statistics':  { name: 'Statistical Tests', verb: 'performs statistical test', icon: 'search', color: 'purple' },
+	'test':        { name: 'Tests', verb: 'tests for', icon: 'beaker', color: 'pink' },
+	'visualize':   { name: 'Visualizations', verb: 'visualizes the data', icon: 'graph', color: 'orange', useReverseLinks: true },
+	'write':       { name: 'Outputs', verb: 'produces the output', icon: 'new-file', color: 'red-orange' },
+	'interactive': { name: 'Interactive Calls', verb: 'needs an interactive session for', icon: 'person', color: 'yellow' }
 };
 type Update = Dependency | undefined | null;
 class FlowrDependencyTreeView implements vscode.TreeDataProvider<Dependency> {
@@ -318,9 +320,11 @@ class FlowrDependencyTreeView implements vscode.TreeDataProvider<Dependency> {
 		this.output = output;
 
 		this.refresher = new ConfigurableRefresher({
-			name:            'Dependency View',
-			keys:            DependencyViewRefresherConfigKeys,
-			refreshCallback: async() => {
+			name:             'Dependency View',
+			keys:             DependencyViewRefresherConfigKeys,
+			// refresh() skips unchanged text itself, and must be retried when it skipped for another reason (busy, hidden)
+			shouldUpdateHook: () => true,
+			refreshCallback:  async() => {
 				/* Gets called when the analysis should be refreshed */
 				await this.refresh();
 			},
@@ -383,11 +387,14 @@ class FlowrDependencyTreeView implements vscode.TreeDataProvider<Dependency> {
 	}
 
 	private working = false;
+	private pendingRefresh: boolean | 'force' = false;
 	/** when the current refresh started, used to recover from a wedged `working` flag (see {@link refresh}) */
 	private workingSince = 0;
-	private textBuffer: RotaryBuffer<[{ content: string, path: string }, { dep: DependenciesQueryResult, loc: LocationMapQueryResult, ast?: NormalizedAst, dfi?: DataflowInformation }]> = new RotaryBuffer(0);
+	private textBuffer:     RotaryBuffer<[{ content: string, path: string }, { dep: DependenciesQueryResult, loc: LocationMapQueryResult, ast?: NormalizedAst, dfi?: DataflowInformation }]> = new RotaryBuffer(0);
 	private lastText = '';
 	private lastFile = '';
+	/** the text flowR last failed on, not to retry it on every tick */
+	private failedText:     string | undefined;
 
 	/** shows why the view may be stale or incomplete next to its title (cleared with `undefined`) */
 	private setProblem(problem: string | undefined) {
@@ -401,6 +408,10 @@ class FlowrDependencyTreeView implements vscode.TreeDataProvider<Dependency> {
 		if(this.working && (force || Date.now() - this.workingSince > 15_000)) {
 			this.working = false;
 		}
+		if(this.working && this.parent?.visible) {
+			// the refresher will not ask again for an unchanged document, so catch up once the running analysis is done
+			this.pendingRefresh ||= force ? 'force' : true;
+		}
 		if(!this.parent?.visible || !vscode.window.activeTextEditor || this.working || (!force && !isRTypeLanguage(vscode.window.activeTextEditor?.document))) {
 			if(force) {
 				this.output.appendLine('[Dependency View] Do not force refresh (visible: ' + this.parent?.visible + ', working: ' + this.working + ', language: ' + vscode.window.activeTextEditor?.document.languageId + ')');
@@ -413,7 +424,7 @@ class FlowrDependencyTreeView implements vscode.TreeDataProvider<Dependency> {
 		const document = vscode.window.activeTextEditor?.document;
 		const text = textFingerprint(document?.getText());
 		const file = document?.uri.fsPath;
-		if(!force && text === this.lastText && file === this.lastFile) {
+		if(!force && file === this.lastFile && (text === this.lastText || text === this.failedText)) {
 			if(isVerbose()) {
 				this.output.appendLine('[Dependency View] Do not refresh (no change)');
 			}
@@ -449,6 +460,7 @@ class FlowrDependencyTreeView implements vscode.TreeDataProvider<Dependency> {
 						if(keep) {
 							// keep the old tree but forget the fingerprint, so the next edit re-analyzes instead of being deduped
 							this.lastText = '';
+							this.failedText = text;
 							return;
 						} else {
 							this.activeDependencies = emptyDependencies;
@@ -465,6 +477,8 @@ class FlowrDependencyTreeView implements vscode.TreeDataProvider<Dependency> {
 					await this.makeRootElements(document, res.dfi, res.ast);
 					this._onDidChangeTreeData.fire(undefined);
 				}).catch(e => {
+					// not a verdict on the text, so the next refresh tries it again
+					this.lastText = '';
 					this.output.appendLine(`[Dependency View] Error: ${(e as Error).message}`);
 					this.output.appendLine((e as Error).stack ?? '');
 				});
@@ -475,7 +489,13 @@ class FlowrDependencyTreeView implements vscode.TreeDataProvider<Dependency> {
 			this.output.appendLine((e as Error).stack ?? '');
 		} finally {
 			this.working = false;
-			setTimeout(() => void this.reveal(), 0);
+			const pending = this.pendingRefresh;
+			this.pendingRefresh = false;
+			if(pending) {
+				void this.refresh(pending === 'force');
+			} else {
+				setTimeout(() => void this.reveal(), 0);
+			}
 		}
 	}
 
@@ -494,7 +514,15 @@ class FlowrDependencyTreeView implements vscode.TreeDataProvider<Dependency> {
 	}
 
 	getTreeItem(element: Dependency): vscode.TreeItem | Thenable<vscode.TreeItem> {
-		return element;
+		// the hover says what the icon and the color mean, which resolveTreeItem adds when the tooltip is left open
+		return Object.assign(new vscode.TreeItem(element.label ?? ''), element, { tooltip: undefined });
+	}
+
+	resolveTreeItem(item: vscode.TreeItem, element: Dependency): vscode.TreeItem {
+		const base = typeof element.tooltip === 'string' ? element.tooltip : element.tooltip?.value ?? '';
+		const note = iconNote(element);
+		item.tooltip = note ? `${base}${base ? '\n\n' : ''}${note}` : base || undefined;
+		return item;
 	}
 
 	getChildren(element?: Dependency): Dependency[] | undefined {
@@ -758,6 +786,31 @@ export class Dependency extends vscode.TreeItem {
 }
 function getActiveEditorCharLength() {
 	return vscode.window.activeTextEditor?.document.getText().length ?? 0;
+}
+
+/** what the icon and the color of an entry in the overview mean, for its hover */
+function iconNote(element: Dependency): string | undefined {
+	const info = dependencyDisplayInfo[element.category as DisplayedCategoryName] as DependencyCategoryInfo | undefined;
+	const icon = element.iconPath instanceof vscode.ThemeIcon ? element.iconPath.id : undefined;
+	const color = info ? `${info.color} by default, the color of ${info.name} (\`vscodeFlowr.category.${element.category}\` in \`workbench.colorCustomizations\`)` : undefined;
+	if(element.id === NoFindingsId) {
+		return 'Crossed circle: categories without findings in this file, or turned off.';
+	} else if(element.resourceUri?.scheme === GrayedScheme) {
+		return 'Grayed out: nothing found in this file, or the category is turned off.';
+	}
+	const grayed = element.resourceUri && unrelatedEntries.has(element.resourceUri.toString()) ? '\n\nGrayed out: not related to the selected entry.' : '';
+	if(element.contextValue === 'category') {
+		return `Icon color: ${color}. Its entries use the same color.${grayed}`;
+	} else if(icon === 'circle-small-filled') {
+		return `Dot color: ${color}.${grayed}`;
+	} else if(icon === 'folder') {
+		return `Folder: several entries for the same name. Color: ${color}.${grayed}`;
+	} else if(icon === 'link') {
+		return `Link: a location the entry above is linked to.${grayed}`;
+	} else if(icon === 'indent') {
+		return `Indented: depends on the entry above.${grayed}`;
+	}
+	return grayed.trim() || undefined;
 }
 
 /** the theme color of a category, matching the line indicators next to the line numbers */

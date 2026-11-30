@@ -3,12 +3,17 @@ import { CfgSimplificationPasses } from '@eagleoutice/flowr/control-flow/cfg-sim
 import { DiagramSettingsKeys } from '../../settings';
 import type * as vscode from 'vscode';
 import { getFlowrSession } from '../../extension';
+import { cellDiagram, fileDiagram } from '../../cell-order';
 
 export enum FlowrDiagramType {
 	Dataflow = 'flowr-dataflow',
 	Controlflow = 'flowr-cfg',
 	Ast = 'flowr-ast',
 	CallGraph = 'flowr-call-graph',
+	CellGraph = 'flowr-cell-graph',
+	CellOrders = 'flowr-cell-orders',
+	FileGraph = 'flowr-file-graph',
+	FileOrders = 'flowr-file-orders',
 }
 
 export interface DiagramDefinition<Options extends DiagramOptions> {
@@ -151,7 +156,39 @@ export const DiagramDefinitions = {
 			const session = await getFlowrSession();
 			return await session.retrieveCallgraphMermaid(editor.document, editor.selections, options.mode.currentValue);
 		}
-	} satisfies DiagramDefinition<typeof DefaultDiagramOptions>
+	} satisfies DiagramDefinition<typeof DefaultDiagramOptions>,
+	[FlowrDiagramType.CellGraph]: {
+		title:            'Cell Dependency Graph',
+		options:          { sync: DefaultDiagramOptions.sync },
+		documentationUrl: 'https://github.com/flowr-analysis/flowr/wiki/[Linting Rule] Notebook Cell Order',
+		command:          'vscode-flowr.cell-graph',
+		verb:             'Creating Cell Dependency Graph...',
+		retrieve:         (_options, editor) => cellDiagram(editor.document, 'graph')
+	} satisfies DiagramDefinition<Pick<typeof DefaultDiagramOptions, 'sync'>>,
+	[FlowrDiagramType.CellOrders]: {
+		title:            'Cell Order Tree',
+		options:          { sync: DefaultDiagramOptions.sync },
+		documentationUrl: 'https://github.com/flowr-analysis/flowr/wiki/[Linting Rule] Notebook Cell Order',
+		command:          'vscode-flowr.cell-orders',
+		verb:             'Creating Cell Order Tree...',
+		retrieve:         (_options, editor) => cellDiagram(editor.document, 'orders')
+	} satisfies DiagramDefinition<Pick<typeof DefaultDiagramOptions, 'sync'>>,
+	[FlowrDiagramType.FileGraph]: {
+		title:            'File Dependency Graph',
+		options:          {},
+		documentationUrl: 'https://github.com/flowr-analysis/flowr/wiki/[Linting Rule] Project Entry Point',
+		command:          'vscode-flowr.file-graph',
+		verb:             'Creating File Dependency Graph...',
+		retrieve:         (_options, editor) => fileDiagram(editor.document, 'graph')
+	} satisfies DiagramDefinition<Record<string, never>>,
+	[FlowrDiagramType.FileOrders]: {
+		title:            'File Order Tree',
+		options:          {},
+		documentationUrl: 'https://github.com/flowr-analysis/flowr/wiki/[Linting Rule] Project Entry Point',
+		command:          'vscode-flowr.file-orders',
+		verb:             'Creating File Order Tree...',
+		retrieve:         (_options, editor) => fileDiagram(editor.document, 'orders')
+	} satisfies DiagramDefinition<Record<string, never>>
 } as const satisfies Record<FlowrDiagramType, unknown>;
 
 function simplificationPassesFromOptions(options: DiagramOptions): CfgSimplificationPassName[] {

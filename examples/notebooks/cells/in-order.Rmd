@@ -1,0 +1,21 @@
+---
+title: "Runs top to bottom"
+---
+
+Every chunk finds what it reads in the chunks above it: each gets a check mark in the margin and the status says "runs top to bottom".
+
+```{r load}
+library(stats)
+heights <- c(172, 168, 181, 175, 190)
+```
+
+```{r summary}
+avg <- mean(heights)
+spread <- sd(heights)
+```
+
+The average is `r round(avg, 1)` cm.
+
+```{r report}
+cat("mean", avg, "sd", spread, "\n")
+```

@@ -1,0 +1,26 @@
+---
+title: "Out of order"
+---
+
+The first chunk reads `petal` and `species`, which only the chunk further down defines.
+Expect a red mark at the first chunk, the `notebook-cell-order` warning with two quick fixes
+(reorder the chunks, with or without the text above each), and a working order in the sidebar.
+
+```{r means}
+means <- tapply(petal, species, mean)
+means
+```
+
+The measurements come from R's built-in `iris` data:
+
+```{r data}
+petal <- iris$Petal.Length
+species <- iris$Species
+```
+
+The longest petals belong to `r names(which.max(means))`.
+
+```{r plot}
+library(ggplot2)
+ggplot(iris, aes(Species, Petal.Length)) + geom_boxplot()
+```

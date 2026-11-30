@@ -16,6 +16,7 @@ import { RArgument } from '@eagleoutice/flowr/r-bridge/lang-4.x/ast/model/nodes/
 import { RString } from '@eagleoutice/flowr/r-bridge/lang-4.x/ast/model/nodes/r-string';
 import { RSymbol } from '@eagleoutice/flowr/r-bridge/lang-4.x/ast/model/nodes/r-symbol';
 import { SourceLocation, SourceRange } from '@eagleoutice/flowr/util/range';
+import { uniqueArray } from '@eagleoutice/flowr/util/collections/arrays';
 import { Identifier } from '@eagleoutice/flowr/dataflow/environments/identifier';
 
 export type SearchKind = 'variable' | 'function' | 'call' | 'string';
@@ -161,7 +162,7 @@ const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`;
 /** a one-line summary of an entry: how often it is defined, used and called, and where its value flows */
 export function summarize(e: SearchEntry): string {
 	const count = (role: OccurrenceRole) => e.occurrences.filter(o => o.role === role).length;
-	const others = (role: OccurrenceRole) => [...new Set(e.occurrences.filter(o => o.role === role).map(o => o.other))];
+	const others = (role: OccurrenceRole) => uniqueArray(e.occurrences.filter(o => o.role === role).map(o => o.other));
 	const parts = [
 		count('definition') && plural(count('definition'), 'definition'),
 		count('use') && plural(count('use'), 'use'),
