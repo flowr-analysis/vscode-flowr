@@ -1,6 +1,6 @@
 import * as vscode from 'vscode';
 import type { NodeId } from '@eagleoutice/flowr/r-bridge/lang-4.x/ast/model/processing/node-id';
-import type { SourceRange } from '@eagleoutice/flowr/util/range';
+import { SourceRange } from '@eagleoutice/flowr/util/range';
 import type { SlicingCriterion, SlicingCriteria } from '@eagleoutice/flowr/slicing/criterion/parse';
 import type { Queries, QueryResults, SupportedQueryTypes } from '@eagleoutice/flowr/queries/query';
 import type { FlowrReplOptions } from '@eagleoutice/flowr/cli/repl/core';
@@ -177,7 +177,7 @@ export function selectionsToNodeIds(root: (RNode<ParentInformation> | RNode<Pare
 			return;
 		}
 
-		const location = node.location ?? node.info.fullRange;
+		const location = SourceRange.ownFromNode(node);
 		if(location === undefined) {
 			return;
 		}

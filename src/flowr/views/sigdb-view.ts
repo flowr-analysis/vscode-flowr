@@ -11,6 +11,7 @@ import { getInstalledVersion, getHelpDoc } from '../../installed-packages';
 import type { PackageSignatureSource } from '@eagleoutice/flowr/project/sigdb/reader';
 import type { DecodedFunction, SigParameter } from '@eagleoutice/flowr/project/sigdb/decode';
 import { RRange, RVersion } from '@eagleoutice/flowr/util/r-version';
+import { compareByCodeUnit } from '@eagleoutice/flowr/util/text/strings';
 import { ArgProp } from '@eagleoutice/flowr/dataflow/environments/built-in-props';
 
 const GlobChars = /[*?]/;
@@ -177,7 +178,7 @@ export class SigDbTreeDataProvider implements vscode.TreeDataProvider<SigDbNode>
 		if(scope !== 'base') {
 			names = names.filter(pkg => !source.isBaseR(pkg));
 		}
-		names.sort((a, b) => a.localeCompare(b));
+		names.sort(compareByCodeUnit);
 		const packages = this.capped(
 			names.map(pkg => ({ kind: 'package', scope, pkg })),
 			offset,
@@ -232,7 +233,7 @@ export class SigDbTreeDataProvider implements vscode.TreeDataProvider<SigDbNode>
 		const source = await this.openScopeSource(scope);
 		try {
 			const functions = source?.functions(pkg, version) ?? [];
-			const names = functions.map(f => f.name).sort((a, b) => a.localeCompare(b));
+			const names = functions.map(f => f.name).sort(compareByCodeUnit);
 			return this.capped(
 				names.map(name => ({ kind: 'function', scope, pkg, version: version ?? '', name })),
 				offset,

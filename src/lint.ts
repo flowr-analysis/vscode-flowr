@@ -10,6 +10,7 @@ import type { LinterQueryResult } from '@eagleoutice/flowr/queries/catalog/linte
 import { rangeToVscodeRange } from './flowr/utils';
 import { flowrScheme } from './doc-provider';
 import { SourceLocation } from '@eagleoutice/flowr/util/range';
+import { uniqueArray } from '@eagleoutice/flowr/util/collections/arrays';
 
 /** registers the lint commands backed by a {@link LinterService} */
 export function registerLintCommands(context: vscode.ExtensionContext, output: vscode.OutputChannel) {
@@ -142,7 +143,7 @@ class CodeAction extends vscode.CodeAction {
 	public readonly quickFixes: readonly LintQuickFix[];
 
 	constructor(document: vscode.TextDocument, quickFixes: readonly LintQuickFix[]) {
-		super([...new Set<string>(quickFixes.map(q => q.description))].join(', '), vscode.CodeActionKind.QuickFix);
+		super(uniqueArray(quickFixes.map(q => q.description)).join(', '), vscode.CodeActionKind.QuickFix);
 		this.document = document;
 		this.quickFixes = quickFixes;
 	}
