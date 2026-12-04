@@ -1,4 +1,4 @@
-# Version 0.8.7 (unreleased)
+# Version 0.8.7 (2026-12-04)
 - Needs flowR 2.17.15 or later, the first release with its notebook and project analyses and complete "reads ... from" texts for cells
 - Notebook cells: a status bar item says whether the cells of an R Markdown, Quarto, Sweave, `# %%` or Jupyter notebook run top to bottom, which runs are not reproducible, and which reruns change results. The `notebook-cell-order` linting rule flags reads before their cell, with quick fixes that reorder the cells (with or without the text above each) or, for cells that need each other in a cycle, move one statement into a cell of its own. Jupyter cells show their run state (edited, missing, out of order, repeated, stale), and new commands draw the cell dependency graph and the cell order tree
 - Notebook cells in the sidebar and the margin: a "Notebook Cells" view in the flowR sidebar shows the status (checkmark or warning) with the failing reads, notes, unreproducible runs, the working order, reorder and split actions, and the diagrams, as the flowR playground does; an icon with a short text at the end of the first line of each cell, like a CodeLens, says whether it runs, fails top to bottom, changes its result on a rerun (repeat arrow), or ran out of date (hover over it for why). Example notebooks for each case are in `examples/notebooks` (launch configuration "Run Extension on Notebook Examples")
@@ -10,7 +10,7 @@
 - Project files: for a script in a workspace whose files read of each other, the status bar says whether a file such as `main.R` runs them in order, lists a working order, and offers the `project-entry-point` quick fix that creates a `main.R` sourcing them. "Show File Dependency Graph" and "Show File Order Tree" draw every file of the workspace with what it reads of the others
 - Offer flowR's new linting rules `notebook-cell-order`, `project-entry-point` and `autoload-files`, and carry out quick fixes that change another file, creating it if needed
 - Dependencies: no known vulnerabilities in `npm audit` (overrides for `glob`, `minimatch` and `serialize-javascript` in the build and test tools)
-- Update to flowR 2.17.10, whose dataflow analysis is several times faster on larger scripts
+- Update to flowR 2.17.19 whose dataflow analysis is several times faster on larger scripts
 - Edits continue the analysis of the document instead of starting over: each document keeps its analyzer and hands every new version to flowR's `updateFile`, with flowR's incremental dataflow analysis turned on, so an edit to the last statement or a comment does not analyze the whole script again
 
 # Version 0.8.6 (2026-11-21)
