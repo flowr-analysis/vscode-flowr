@@ -1,6 +1,7 @@
 import * as vscode from 'vscode';
 import { getFlowrSession, registerCommand } from './extension';
-import { analyzeProject, CellOrder, type CellFacts, type CellIndex } from '@eagleoutice/flowr/notebook/cell-order';
+import { analyzeProject, CellOrder } from '@eagleoutice/flowr/notebook/cell-order';
+import type { CellFacts, CellIndex } from '@eagleoutice/flowr/notebook/cell-facts-model';
 import { applySplit } from '@eagleoutice/flowr/notebook/cell-split';
 import { CellOrderMermaid } from '@eagleoutice/flowr/notebook/cell-order-mermaid';
 import type { CellOrderAnswer, CellOrderQuery, CellOrderTexts } from '@eagleoutice/flowr/queries/catalog/cell-order-query/cell-order-query-format';

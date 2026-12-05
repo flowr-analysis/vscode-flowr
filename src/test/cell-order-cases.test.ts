@@ -294,7 +294,7 @@ suite('cell order counterexamples', () => {
 		{ name: 'two files', files: { 'a.R': 'x <- 1\n', 'b.R': 'y <- x + 1\n' }, status: /2 files, no main\.R/, fix: true },
 		{ name: 'reversed names', files: { 'a.R': 'y <- x + 1\n', 'b.R': 'x <- 1\n' }, status: /2 files, no main\.R/, fix: true },
 		{ name: 'with main', files: { 'main.R': 'source("a.R")\nsource("b.R")\n', 'a.R': 'x <- 1\n', 'b.R': 'y <- x + 1\n' }, status: /runs via main\.R/ },
-		{ name: 'main in a subfolder', files: { 'analysis/main.R': 'source("a.R")\n', 'a.R': 'x <- 1\n', 'b.R': 'y <- x + 1\n' }, status: /no main\.R/, fix: true, nested: true },
+		{ name: 'main in a subfolder', files: { 'analysis/main.R': 'source("../a.R")\n', 'a.R': 'x <- 1\n', 'b.R': 'y <- x + 1\n' }, status: /no main\.R/, fix: true, nested: true },
 		{ name: 'files in subfolders', files: { 'R/a.R': 'x <- 1\n', 'scripts/b.R': 'y <- x + 1\n' }, status: /2 files, no main\.R/, fix: true, nested: true },
 		{ name: 'cycle', files: { 'a.R': 'x <- y\nz <- 1\n', 'b.R': 'y <- z\n' }, status: /cycle/ },
 		{ name: 'independent', files: { 'a.R': 'x <- 1\n', 'b.R': 'y <- 2\n' } },
