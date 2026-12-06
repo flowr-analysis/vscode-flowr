@@ -330,6 +330,11 @@
         "icon": "$(run-all)"
       },
       {
+        "command": "vscode-flowr.cellOrder.forgetRuns",
+        "title": "Forget the Chunk Runs of Text Notebooks",
+        "category": "flowR"
+      },
+      {
         "command": "vscode-flowr.cellOrder.reorder",
         "title": "Reorder Cells to Run Top to Bottom",
         "category": "flowR"
@@ -1527,7 +1532,7 @@
     "watch-web": "webpack --watch"
   },
   "dependencies": {
-    "@eagleoutice/flowr": "^2.17.20",
+    "@eagleoutice/flowr": "^2.17.21",
     "assert": "^2.1.0",
     "brotli-dec-wasm": "^2.3.2",
     "browserify-zlib": "^0.2.0",

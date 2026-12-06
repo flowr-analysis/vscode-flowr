@@ -22,6 +22,9 @@ const Reorder = 'vscode-flowr.cellOrder.reorder';
 const Split = 'vscode-flowr.cellOrder.split';
 const RerunCommand = 'vscode-flowr.cellOrder.rerun';
 const RunAffectedCommand = 'vscode-flowr.cellOrder.runAffected';
+const ForgetRunsCommand = 'vscode-flowr.cellOrder.forgetRuns';
+/** the lines that start or end a chunk or cell, an edit that touches one may move cells */
+const CellBoundary = /^\s*(`{3,}|~{3,}|<<.*>>=|@\s*$|#\s?%%)/m;
 /** the R extension, whose lenses run the chunks of R Markdown, Quarto, Sweave and `# %%` cells, and whose `r.runChunks` runs given ranges in its R terminal */
 const RExtension = 'REditorSupport.r';
 
@@ -38,6 +41,14 @@ interface View {
 	readonly nb:     Notebook
 	readonly answer: CellOrderAnswer
 	readonly texts:  CellOrderTexts
+	/** whether some cell ran, so the run states and next steps mean something */
+	readonly ran:    boolean
+}
+
+/** the chunks of a text notebook run through flowR in the R terminal, in the order they ran, and those edited since */
+interface TextRuns {
+	runs:   CellIndex[]
+	edited: Set<CellIndex>
 }
 
 /** the files of a workspace folder that read of each other, each file being one unit as a cell is in a notebook */
@@ -251,6 +262,19 @@ async function split({ nb, answer }: View): Promise<void> {
 	}
 }
 
+/** the short text and codicon of a next-step mark */
+const NextLabels: Record<string, { readonly label: string, readonly icon: string }> = {
+	safe:    { label: 'safe to run next', icon: 'debug-start' },
+	strands: { label: 'strands the notebook', icon: 'issues' },
+	blocked: { label: 'blocked', icon: 'circle-slash' },
+	ran:     { label: 'rerun unblocks', icon: 'debug-restart' }
+};
+
+/** the next-step mark of each cell that says something: every cell not run yet, and those that ran if a rerun unblocks others */
+export function nextStepTexts({ texts, ran }: Pick<View, 'texts' | 'ran'>): { readonly cell: CellIndex, readonly label: string, readonly icon: string, readonly note: string }[] {
+	return ran ? texts.nextSteps.filter(s => s.mark !== 'ran' || s.note !== '').map(s => ({ cell: s.cell, note: s.note, ...NextLabels[s.mark] ?? { label: s.mark, icon: 'info' } })) : [];
+}
+
 const plural = (n: number, noun: string) => `${n} ${noun}${n === 1 ? '' : 's'}`;
 /** why no order runs every cell: the cells in a cycle, if they are why, else what the failures say */
 const noOrder = ({ cycle }: CellOrderAnswer) => `No order lets every cell run${cycle ? `: cells ${cycle.cells.map(i => i + 1).join(', ')} need each other` : ''}`;
@@ -332,7 +356,11 @@ const IconNotes: Record<string, string> = {
 	'type-hierarchy':   'Tree: every order that runs, click to open.',
 	'file':             'File: click to open.',
 	'new-file':         'New file: creates it, click to apply.',
-	'run-all':          'Run: runs these cells again in this order, click to apply.'
+	'run-all':          'Run: runs these cells again in this order, click to apply.',
+	'debug-start':      'Play: running it next keeps an order that runs the cells left.',
+	'issues':           'Warning: it runs, but afterwards no order runs the cells left.',
+	'circle-slash':     'Blocked: it cannot run now, as it needs what no cell that ran provides.',
+	'debug-restart':    'Rerun: it ran already, running it again unblocks other cells.'
 };
 /** the short text after the icon of a cell */
 const MarkLabels: Record<CellMark, string> = { ok: 'runs', fail: 'fails top to bottom', note: 'rerun may change results', stale: 'out of date' };
@@ -396,6 +424,8 @@ class CellOrderService implements vscode.CodeActionProvider {
 	private project:         ProjectView | undefined;
 	/** the cells that changed since they ran, by their document */
 	private readonly edited = new Set<string>();
+	/** the runs of the chunks of text notebooks, by their document */
+	private readonly textRuns = new Map<string, TextRuns>();
 	private readonly output: vscode.OutputChannel;
 	private ticket = 0;
 	private timer:           NodeJS.Timeout | undefined;
@@ -461,7 +491,12 @@ class CellOrderService implements vscode.CodeActionProvider {
 				if(cell?.executionSummary?.executionOrder !== undefined) {
 					this.edited.add(e.document.uri.toString());
 				}
-			}));
+				this.textEdited(e);
+			}),
+			// the R session of the terminal is gone, and with it what the chunks bound
+			vscode.window.onDidCloseTerminal(t => /\bR\b/.test(t.name) && this.forgetRuns()));
+		registerCommand(context, ForgetRunsCommand, () => this.forgetRuns());
+		context.subscriptions.push(vscode.commands.registerCommand('vscode-flowr.internal.cellOrder.ran', async(uri: vscode.Uri, cells: readonly CellIndex[]) => this.ranText(await vscode.workspace.openTextDocument(uri), cells)));
 		registerCommand(context, 'vscode-flowr.cellOrder.show', () => this.show());
 		context.subscriptions.push(vscode.commands.registerCommand('vscode-flowr.internal.cellOrder.run', (entry?: Entry) => entry?.run?.()),
 			vscode.commands.registerCommand('vscode-flowr.internal.cellOrder.shown', () => this.shown && {
@@ -483,7 +518,18 @@ class CellOrderService implements vscode.CodeActionProvider {
 		}), vscode.extensions.onDidChange(() => this.shownChanged.fire()));
 		registerCommand(context, Reorder, async(withText?: boolean) => {
 			const view = await this.current();
-			return view && reorder(view, withText === true);
+			if(!view) {
+				return;
+			}
+			const key = view.nb.document.uri.toString();
+			const runs = this.textRuns.get(key);
+			await reorder(view, withText === true);
+			// the chunks keep what they ran as they move, which the run states then flag
+			const order = view.answer.firstOrder;
+			if(runs && order && !view.nb.notebook) {
+				this.textRuns.set(key, { runs: runs.runs.map(c => order.indexOf(c)), edited: new Set([...runs.edited].map(c => order.indexOf(c))) });
+				this.schedule();
+			}
 		});
 		registerCommand(context, Split, async() => {
 			const view = await this.current();
@@ -496,6 +542,52 @@ class CellOrderService implements vscode.CodeActionProvider {
 	private schedule() {
 		clearTimeout(this.timer);
 		this.timer = setTimeout(() => void this.refresh(), 300);
+	}
+
+	/** the runs of a text notebook as the query takes them */
+	private textSession(document: vscode.TextDocument): Omit<CellOrderQuery, 'type'> {
+		const runs = this.textRuns.get(document.uri.toString());
+		return runs ? { session: [...runs.runs], edited: [...runs.edited] } : {};
+	}
+
+	/** records that the chunks ran in this order in the R terminal */
+	private ranText(document: vscode.TextDocument, cells: readonly CellIndex[]) {
+		const key = document.uri.toString();
+		const runs = this.textRuns.get(key) ?? { runs: [], edited: new Set() };
+		runs.runs.push(...cells);
+		cells.forEach(c => runs.edited.delete(c));
+		this.textRuns.set(key, runs);
+		this.schedule();
+	}
+
+	/** an edit inside a chunk that ran makes it edited, an edit that adds, removes or moves chunks leaves no way to tell the cells apart */
+	private textEdited(e: vscode.TextDocumentChangeEvent) {
+		const key = e.document.uri.toString();
+		const runs = this.textRuns.get(key);
+		const view = this.views.get(key);
+		if(!runs || e.contentChanges.length === 0) {
+			return;
+		}
+		const spans = (c: vscode.TextDocumentContentChangeEvent, line: number | undefined) => line !== undefined && line - 1 >= c.range.start.line && line - 1 <= c.range.end.line;
+		if(!view || e.contentChanges.some(c => CellBoundary.test(c.text) || (c.range.start.line !== c.range.end.line && view.answer.cells.some(f => spans(c, f.cell.head) || spans(c, f.cell.tail))))) {
+			this.textRuns.delete(key);
+			return;
+		}
+		for(const change of e.contentChanges) {
+			const line = change.range.start.line + 1;
+			const cell = view.answer.cells.findIndex(f => line >= f.cell.from && line <= f.cell.to);
+			if(cell >= 0 && runs.runs.includes(cell)) {
+				runs.edited.add(cell);
+			}
+		}
+	}
+
+	/** forgets the runs of all text notebooks, as after the R terminal closed */
+	private forgetRuns() {
+		if(this.textRuns.size > 0) {
+			this.textRuns.clear();
+			this.schedule();
+		}
 	}
 
 	private async current(): Promise<View | undefined> {
@@ -518,7 +610,8 @@ class CellOrderService implements vscode.CodeActionProvider {
 				await this.refreshProject(folder, ticket);
 				return;
 			}
-			const found = nb && await ask(nb, nb.notebook ? runsOf(nb, this.edited) : {});
+			const runs = nb && (nb.notebook ? runsOf(nb, this.edited) : this.textSession(nb.document));
+			const found = nb && await ask(nb, runs);
 			if(ticket !== this.ticket) {
 				return;
 			} else if(!nb || !found?.answer.texts || found.answer.cells.length === 0) {
@@ -528,7 +621,7 @@ class CellOrderService implements vscode.CodeActionProvider {
 				this.hide();
 				return;
 			}
-			const view = { nb, answer: found.answer, texts: found.answer.texts };
+			const view = { nb, answer: found.answer, texts: found.answer.texts, ran: (runs?.session?.length ?? 0) > 0 };
 			this.views.set(nb.document.uri.toString(), view);
 			this.display(notebookStatus(view), this.notebookSections(view), view);
 			await this.notes(view);
@@ -580,8 +673,11 @@ class CellOrderService implements vscode.CodeActionProvider {
 	private decorate() {
 		const view = getConfig().get<boolean>(Settings.CellOrderInlineStatus, true) ? this.shown?.view : undefined;
 		const byMark: Record<CellMark, Map<vscode.TextEditor, vscode.DecorationOptions[]>> = { ok: new Map(), fail: new Map(), note: new Map(), stale: new Map() };
+		/* the label of each decorated line, with the next step of its cell */
+		const labelOf = new Map<vscode.TextEditor, Map<number, string>>();
 		if(view) {
 			const { nb, answer, texts } = view;
+			const steps = nextStepTexts(view);
 			const failing = answer.failures.filter(f => f.missing.some(m => !m.soft));
 			answer.cells.forEach((facts, cell) => {
 				const failure = failing.findIndex(f => f.cell === cell);
@@ -594,12 +690,17 @@ class CellOrderService implements vscode.CodeActionProvider {
 								: ['ok', ['runs with what the cells above it provide']];
 				const target = nb.notebook ? nb.cells[cell]?.document : nb.document;
 				const line = nb.notebook ? 0 : startLine(facts) - 1;
-				const hover = new vscode.MarkdownString([`**flowR, cell ${cell + 1}**`, IconNotes[kind], ...says.map(t => `- ${t}`)].join('\n\n'));
+				const next = steps.find(st => st.cell === cell);
+				const hover = new vscode.MarkdownString([`**flowR, cell ${cell + 1}**`, IconNotes[kind], ...says.map(t => `- ${t}`), ...next ? [`Next: ${next.label}${next.note === '' ? '' : `, ${next.note}`}`] : []].join('\n\n'));
 				for(const editor of vscode.window.visibleTextEditors.filter(e => e.document === target)) {
 					const list = byMark[kind].get(editor) ?? [];
 					// the hover shows over the icon, its text and the first line of the cell
-					list.push({ range: editor.document.lineAt(Math.min(line, editor.document.lineCount - 1)).range, hoverMessage: hover });
+					const range = editor.document.lineAt(Math.min(line, editor.document.lineCount - 1)).range;
+					list.push({ range, hoverMessage: hover });
 					byMark[kind].set(editor, list);
+					const labels = labelOf.get(editor) ?? new Map<number, string>();
+					labels.set(range.start.line, next ? `${MarkLabels[kind]} · next: ${next.label}` : MarkLabels[kind]);
+					labelOf.set(editor, labels);
 				}
 			});
 		}
@@ -608,7 +709,7 @@ class CellOrderService implements vscode.CodeActionProvider {
 			for(const kind of Object.keys(this.marks) as CellMark[]) {
 				editor.setDecorations(this.marks[kind], byMark[kind].get(editor) ?? []);
 			}
-			editor.setDecorations(this.labels, (Object.keys(byMark) as CellMark[]).flatMap(kind => (byMark[kind].get(editor) ?? []).map(({ range }) => ({ range, renderOptions: { after: { contentText: MarkLabels[kind] } } }))));
+			editor.setDecorations(this.labels, (Object.keys(byMark) as CellMark[]).flatMap(kind => (byMark[kind].get(editor) ?? []).map(({ range }) => ({ range, renderOptions: { after: { contentText: labelOf.get(editor)?.get(range.start.line) ?? MarkLabels[kind] } } }))));
 		}
 	}
 
@@ -646,8 +747,10 @@ class CellOrderService implements vscode.CodeActionProvider {
 		const index = view?.nb.cells.findIndex(c => c.document === cell.document);
 		const text = view?.texts.states.find(s => s.cell === index);
 		const rerun = view && text && !text.issue ? rerunCells(view) : [];
+		const next = view && nextStepTexts(view).find(s => s.cell === index);
 		return [
 			...text ? [{ text: `$(${text.issue ? 'error' : 'history'}) ${text.label}`, tooltip: text.reason, alignment: vscode.NotebookCellStatusBarAlignment.Left }] : [],
+			...next ? [{ text: `$(${next.icon}) ${next.label}`, tooltip: next.note === '' ? `flowR: ${next.label}` : `flowR: ${next.label}, ${next.note}`, alignment: vscode.NotebookCellStatusBarAlignment.Left }] : [],
 			...rerun.length > 0 ? [{ text: `$(run-all) Rerun ${plural(rerun.length, 'affected cell')}`, tooltip: `Runs cells ${rerun.map(i => i + 1).join(', ')} in this order`, command: RerunCommand, alignment: vscode.NotebookCellStatusBarAlignment.Left }] : []
 		];
 	}
@@ -689,24 +792,34 @@ class CellOrderService implements vscode.CodeActionProvider {
 			void vscode.window.showInformationMessage('flowR: Running chunks needs the R extension (REditorSupport.r).');
 			return;
 		}
-		await vscode.window.showTextDocument(document);
-		const ranges = withAffected(view.answer, at).map(i => new vscode.Range(view.answer.cells[i].cell.from - 1, 0, view.answer.cells[i].cell.to - 1, document.lineAt(view.answer.cells[i].cell.to - 1).text.length));
-		await vscode.commands.executeCommand('r.runChunks', ranges);
+		await this.runChunks(document, view, withAffected(view.answer, at));
 	}
 
-	/** runs the out-of-date cells of the active Jupyter notebook again, one after the other */
+	/** runs the chunks in this order with the R extension, which sends the code of the active editor to its R terminal, and records the runs */
+	private async runChunks(document: vscode.TextDocument, view: View, cells: readonly CellIndex[]) {
+		await vscode.window.showTextDocument(document);
+		const ranges = cells.map(i => new vscode.Range(view.answer.cells[i].cell.from - 1, 0, view.answer.cells[i].cell.to - 1, document.lineAt(view.answer.cells[i].cell.to - 1).text.length));
+		await vscode.commands.executeCommand('r.runChunks', ranges);
+		this.ranText(document, cells);
+	}
+
+	/** runs the out-of-date cells of the active notebook again, one after the other, chunks of a text notebook in the R terminal */
 	private async rerun() {
 		const view = await this.current();
 		const notebook = view?.nb.notebook;
 		if(!view) {
 			return;
-		} else if(!notebook) {
-			void vscode.window.showInformationMessage('flowR: Only the cells of a Jupyter notebook can run from here.');
-			return;
 		}
 		const cells = rerunCells(view);
 		if(cells.length === 0) {
 			void vscode.window.showInformationMessage('flowR: No cell is out of date.');
+			return;
+		} else if(!notebook) {
+			if(!vscode.extensions.getExtension(RExtension)) {
+				void vscode.window.showInformationMessage('flowR: Running chunks needs the R extension (REditorSupport.r).');
+				return;
+			}
+			await this.runChunks(view.nb.document, view, cells);
 			return;
 		}
 		for(const cell of cells) {
@@ -755,7 +868,7 @@ class CellOrderService implements vscode.CodeActionProvider {
 		const at = (cell: CellIndex) => () => reveal(nb, cell, facts);
 		const order = answer.firstOrder;
 		const failing = answer.failures.filter(f => f.missing.some(m => !m.soft));
-		const rerun = nb.notebook ? rerunCells(view) : [];
+		const rerun = view.ran ? rerunCells(view) : [];
 		const reorders: Entry[] = failing.length === 0 || !order ? [] : [
 			{ label: 'Reorder the cells to run top to bottom', icon: 'arrow-swap', run: () => reorder(view) },
 			...nb.notebook ? [] : [{ label: 'Reorder the cells with the text above each', icon: 'arrow-swap', run: () => reorder(view, true) }]
@@ -763,11 +876,12 @@ class CellOrderService implements vscode.CodeActionProvider {
 		return [
 			{ label: 'Wrong order', icon: 'error', entries: failing.map((f, i) => ({ label: texts.failures[i], icon: 'error', run: at(f.cell) })) },
 			{ label: 'Reruns change results', icon: 'warning', entries: answer.hazards.map((h, i) => ({ label: texts.hazards[i], icon: 'info', run: at(h.cell) })) },
-			{ label:   'Out of date', icon:    'history', entries: nb.notebook ? [
+			{ label:   'Out of date', icon:    'history', entries: view.ran ? [
 				...texts.states.filter(s => !s.issue).map(s => ({ label: `cell ${s.cell + 1}: ${s.label}`, detail: s.reason, icon: 'history', run: at(s.cell) })),
 				...rerun.length > 0 ? [{ label: `Rerun ${plural(rerun.length, 'affected cell')} (${rerun.map(i => i + 1).join(', ')})`, icon: 'run-all', run: () => vscode.commands.executeCommand(RerunCommand) }] : []
 			] : [] },
 			{ label: 'Runs that are not reproducible', icon: 'history', entries: texts.states.filter(s => s.issue).map(s => ({ label: `cell ${s.cell + 1}: ${s.label}`, detail: s.reason, icon: 'history', run: at(s.cell) })) },
+			{ label: 'Next steps', icon: 'debug-start', entries: nextStepTexts(view).map(s => ({ label: `cell ${s.cell + 1}: ${s.label}`, detail: s.note === '' ? undefined : s.note, icon: s.icon, run: at(s.cell) })) },
 			{ label:   'Working order', icon:    'list-ordered', entries: order
 				? [{ label: `cells ${order.map(i => i + 1).join(', ')}` }, ...reorders]
 				: [{ label: noOrder(answer), icon: 'error' }, ...answer.cycle?.split ? [{ label: 'Move a statement into a cell of its own', icon: 'split-horizontal', run: () => split(view) }] : []] },

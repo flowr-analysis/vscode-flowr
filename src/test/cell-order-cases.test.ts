@@ -5,7 +5,7 @@ import * as os from 'os';
 import * as path from 'path';
 import { activateExtension } from './test-util';
 import type { FlowrInternalSession } from '../flowr/internal-session';
-import { notebookStatus, projectDiagram, projectStatus, projectView, runsOf } from '../cell-order';
+import { nextStepTexts, notebookStatus, projectDiagram, projectStatus, projectView, runsOf } from '../cell-order';
 import { quickFixEdit } from '../lint';
 import type { CellOrderAnswer } from '@eagleoutice/flowr/queries/catalog/cell-order-query/cell-order-query-format';
 
@@ -277,6 +277,60 @@ suite('cell order counterexamples', () => {
 			const status = notebookStatus({ answer: result['cell-order'].results[0], texts });
 			assert.ok(!/undefined|NaN/.test(status.text + status.tooltip), status.tooltip);
 			assert.strictEqual(/not reproducible/.test(status.text), texts.states.some(t => t.issue), status.text);
+		});
+	}
+
+	/** what running each cell next means, after the runs of `session` */
+	for(const format of [...Object.keys(formats), 'ipynb']) {
+		test(`next steps: ${format}`, async() => {
+			const cells = ['x <- 1', 'y <- x', 'z <- y'];
+			const document = format === 'ipynb' ? (await openNotebook('next', cells)).cellAt(0).document : (await open(`next.${extensionOf(format)}`, formats[format](cells))).document;
+			const ask = async(session: number[], edited?: number[]) => {
+				const { result } = format === 'ipynb'
+					? await sessionIpynb(document, session, edited)
+					: await sessionText(document, session, edited);
+				const answer = result['cell-order'].results[0];
+				assert.ok(answer.texts);
+				return Object.fromEntries(nextStepTexts({ texts: answer.texts, ran: session.length > 0 }).map(t => [t.cell, t.label + (t.note ? `: ${t.note}` : '')]));
+			};
+			assert.deepStrictEqual(await ask([]), {});
+			assert.deepStrictEqual(await ask([0]), { 1: 'safe to run next', 2: 'blocked: needs y, which cell 2 provides' });
+			assert.deepStrictEqual(await ask([0, 1], [0]), { 0: 'safe to run next', 2: 'safe to run next' });
+			await vscode.commands.executeCommand('workbench.action.closeAllEditors');
+		});
+	}
+	const sessionText = (document: vscode.TextDocument, s: number[], edited?: number[]) => session.retrieveQuery(document, [{ type: 'cell-order', names: [], session: s, edited }]);
+	async function sessionIpynb(cell: vscode.TextDocument, s: number[], edited?: number[]) {
+		const notebook = vscode.workspace.notebookDocuments.find(n => n.getCells().some(c => c.document === cell));
+		assert.ok(notebook);
+		const json = JSON.stringify({ cells: notebook.getCells().map(c => ({ cell_type: 'code', source: c.document.getText() })), metadata: {}, nbformat: 4, nbformat_minor: 5 });
+		const document = { uri: notebook.uri, fileName: notebook.uri.fsPath, version: notebook.version, languageId: 'json', isUntitled: false, getText: () => json } as unknown as vscode.TextDocument;
+		return session.retrieveQuery(document, [{ type: 'cell-order', names: [], session: s, edited }]);
+	}
+
+	const shownSections = async() => (await vscode.commands.executeCommand<{ sections: { label: string, entries: string[] }[] } | undefined>('vscode-flowr.internal.cellOrder.shown'))?.sections ?? [];
+	const section = async(label: string) => (await shownSections()).find(s => s.label === label)?.entries;
+
+	test('ipynb: the sidebar says what running each cell next means', async() => {
+		await openNotebook('next-sidebar', [{ code: 'x <- 1', ran: 1 }, 'y <- x', 'z <- y']);
+		assert.deepStrictEqual(await until(() => section('Next steps'), 'next steps'), ['cell 2: safe to run next', 'cell 3: blocked']);
+		await vscode.commands.executeCommand('workbench.action.closeAllEditors');
+	});
+
+	for(const format of ['Rmd', 'qmd', 'Rnw', 'R']) {
+		test(`${format}: chunks that ran turn edited on an edit and are forgotten once chunks move`, async() => {
+			const editor = await open(`runs.${format}`, formats[format](['x <- 1', 'y <- x', 'z <- y']));
+			await until(async() => (await shownSections()).length > 0 ? true : undefined, 'the cell status');
+			await vscode.commands.executeCommand('vscode-flowr.internal.cellOrder.ran', editor.document.uri, [0, 1]);
+			assert.deepStrictEqual(await until(() => section('Next steps'), 'next steps'), ['cell 3: safe to run next']);
+			const line = editor.document.getText().split(/\r?\n/).indexOf('x <- 1');
+			await editor.edit(b => b.insert(new vscode.Position(line, 6), '0'));
+			const outdated = await until(() => section('Out of date'), 'out of date cells');
+			assert.ok(outdated.some(e => e.startsWith('cell 1: edited')), JSON.stringify(outdated));
+			const chunk: Record<string, string> = { Rmd: '```{r}\nw <- 0\n```\n\n', qmd: '```{r}\nw <- 0\n```\n\n', Rnw: '<<>>=\nw <- 0\n@\n', R: '# %% new\nw <- 0\n\n' };
+			await editor.edit(b => b.insert(new vscode.Position(line - 1, 0), chunk[format]));
+			await until(async() => await section('Next steps') === undefined ? true : undefined, 'the runs to be forgotten');
+			await vscode.commands.executeCommand('workbench.action.revertAndCloseActiveEditor');
 		});
 	}
 
