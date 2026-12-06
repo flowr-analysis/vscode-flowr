@@ -1,4 +1,4 @@
-# Version 0.8.9 (unreleased)
+# Version 0.8.9 (2026-12-06)
 - Update to flowR 2.17.21: run states say which cell an out-of-order cell used and which it gets top to bottom, cells moved after they ran are flagged, and stale cells say what their source provides
 - Next steps: once cells ran, each cell says what running it next means, safe, blocked (with what it needs and which cell provides it), stranding the notebook, or a rerun that unblocks others, in the cell status bar of Jupyter notebooks, the hover and text after the first line of each cell, and a "Next steps" section of the Notebook Cells view
 - Text notebooks (R Markdown, Quarto, Sweave, `# %%`): chunks run through flowR in the R terminal ("Run with N affected chunks", "Rerun Out-of-Date Notebook Cells") count as runs, so these notebooks get run states, next steps and reruns as Jupyter notebooks do. An edit in a chunk that ran marks it edited, reordering the chunks keeps their runs, other edits that add or move chunks, closing the R terminal or "Forget the Chunk Runs of Text Notebooks" forget them
