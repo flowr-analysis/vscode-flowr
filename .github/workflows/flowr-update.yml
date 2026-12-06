@@ -41,13 +41,31 @@ jobs:
           latest=$(retry npm view @eagleoutice/flowr version)
           current=$(node -p "require('./package-lock.json').packages['node_modules/@eagleoutice/flowr'].version")
           echo "latest=$latest" >> "$GITHUB_OUTPUT"
-          [ "$latest" != "$current" ] || { echo "Already on flowR $latest"; exit 0; }
+          manual=false
           # never overwrite fixes someone pushed to the update branch
           if git fetch -q origin "$BRANCH" 2>/dev/null && git log --format='%an <%ae>' "origin/main..origin/$BRANCH" | grep -qvxF "$BOT"; then
+            manual=true
+          fi
+          if [ "$latest" = "$current" ]; then
+            echo "Already on flowR $latest"
+            # main caught up without the bot: its pull request is stale
+            [ "$manual" = true ] || echo "stale=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [ "$manual" = true ]; then
             echo "::notice::$BRANCH has manual commits, leaving it alone"
             exit 0
           fi
           echo "update=true" >> "$GITHUB_OUTPUT"
+
+      - name: Close stale pull request
+        if: steps.check.outputs.stale
+        run: |
+          pr=$(gh pr list --head "$BRANCH" --state open --json number --jq '.[0].number')
+          [ -z "$pr" ] || gh pr close "$pr" --delete-branch --comment "main is already on flowR $LATEST."
+        env:
+          GH_TOKEN: ${{ secrets.RELEASE_TOKEN }}
+          LATEST: ${{ steps.check.outputs.latest }}
 
       - name: Update flowR
         if: steps.check.outputs.update

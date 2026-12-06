@@ -56,6 +56,9 @@ jobs:
           fi
 
           new_version=$(npm version "$step" -m "[skip ci] Release %s")
+          # date the changelog entry of this version in the release commit
+          sed -i "1s/^# Version ${new_version#v} (unreleased)$/# Version ${new_version#v} ($(date -u +%F))/" CHANGELOG.md
+          git diff --quiet CHANGELOG.md || git commit -q --amend --no-edit CHANGELOG.md
           echo "release_tag=$new_version" >> "$GITHUB_OUTPUT"
         env:
           # apparently, putting the message into an env variable first sanitizes it
