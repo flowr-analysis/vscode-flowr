@@ -1,3 +1,6 @@
+# Version 0.8.10 (2026-12-11)
+- Update to flowR 2.17.22
+
 # Version 0.8.9 (2026-12-06)
 - Update to flowR 2.17.21: run states say which cell an out-of-order cell used and which it gets top to bottom, cells moved after they ran are flagged, and stale cells say what their source provides
 - Next steps: once cells ran, each cell says what running it next means, safe, blocked (with what it needs and which cell provides it), stranding the notebook, or a rerun that unblocks others, in the cell status bar of Jupyter notebooks, the hover and text after the first line of each cell, and a "Next steps" section of the Notebook Cells view
