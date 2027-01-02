@@ -195,8 +195,16 @@ function statSync(path) {
 	};
 }
 
+function fstatSync(fd) {
+	const entry = openFiles.get(fd);
+	if(!entry) {
+		throw new Error(`EBADF: bad file descriptor (fd=${String(fd)})`);
+	}
+	return statSync(entry.path);
+}
+
 module.exports = {
 	existsSync, mkdirSync, writeFileSync, readFileSync, readdirSync,
-	openSync, readSync, closeSync, copyFileSync, renameSync, unlinkSync, rmSync, statSync,
+	openSync, readSync, closeSync, copyFileSync, renameSync, unlinkSync, rmSync, statSync, fstatSync,
 	__vscodeFlowrVirtualFs: { files, hasFile: p => files.has(String(p)), clear: () => files.clear(), restoreFromIndexedDb }
 };

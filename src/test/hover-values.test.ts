@@ -19,13 +19,13 @@ suite('hover values', () => {
 	};
 
 	test('shows inferred value for variable', async() => {
-		await tc(new vscode.Position(0, 1), '[2L, 2L]');
-		await tc(new vscode.Position(0, 5), '[2L, 2L]');
+		await tc(new vscode.Position(0, 1), '[2, 2]');
+		await tc(new vscode.Position(0, 5), '[2, 2]');
 	});
 
 	test('shows inferred value correctly in sequences', async() => {
-		await tc(new vscode.Position(1, 5), '[3L, 3L]');
-		await tc(new vscode.Position(1, 7), '[40L, 40L]');
+		await tc(new vscode.Position(1, 5), '[3, 3]');
+		await tc(new vscode.Position(1, 7), '[40, 40]');
 	});
 
 	test('does not show a hover when the value is bottom (e.g. print)', async() => {

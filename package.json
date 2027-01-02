@@ -1026,7 +1026,8 @@
               "interactive-functions",
               "notebook-cell-order",
               "autoload-files",
-              "project-entry-point"
+              "project-entry-point",
+              "package-version"
             ],
             "enumDescriptions": [
               "Marks deprecated functions that should not be used anymore.",
@@ -1078,7 +1079,8 @@
               "Finds calls that only do their job in an interactive session, such as `View`, `edit`, `browser`, or `debug`, left in a script, where `Rscript` skips or stops at them. A call in the branch an `interactive()` check takes is fine, one within a function is uncertain, as the function may only be meant for interactive use.",
               "Finds notebook cells that read what only a cell further down provides, so the notebook fails or behaves differently when run top to bottom. Offers to reorder the cells (with or without the text above each), or to split a cell when cells need each other in a cycle.",
               "Finds code in a project that runs automatically through autoload files like `.Rprofile`.",
-              "Finds projects whose scripts read what other scripts define but that have no entry file (such as a `main.R`, a makefile, or `_targets.R`) that runs them in an order that works. Offers to add a `main.R` that sources them in one."
+              "Finds projects whose scripts read what other scripts define but that have no entry file (such as a `main.R`, a makefile, or `_targets.R`) that runs them in an order that works. Offers to add a `main.R` that sources them in one.",
+              "Finds uses of package versions the configuration excludes, for packages loaded directly or as a dependency (requires the signature database)."
             ]
           },
           "default": [
@@ -1532,7 +1534,7 @@
     "watch-web": "webpack --watch"
   },
   "dependencies": {
-    "@eagleoutice/flowr": "^2.17.21",
+    "@eagleoutice/flowr": "^2.17.25",
     "assert": "^2.1.0",
     "brotli-dec-wasm": "^2.3.2",
     "browserify-zlib": "^0.2.0",
@@ -1572,10 +1574,10 @@
   "overrides": {
     "serialize-javascript": "^7.1.4",
     "diff": "^8.0.4",
-    "glob@>=9.0.0 <14.0.2": "^14.0.7",
-    "minimatch@>=7.0.0 <11.0.1": "^11.0.9",
+    "glob@>=9.0.0 <15.0.14": "^15.0.21",
+    "minimatch@>=7.0.0 <11.0.25": "^11.0.25",
     "mocha": {
-      "minimatch": "^11.0.9"
+      "minimatch": "^11.0.25"
     }
   }
 }

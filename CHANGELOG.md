@@ -1,3 +1,10 @@
+# Version 0.8.10 (2027-01-02)
+- Update to flowR 2.17.25: faster dataflow analysis, slicing and search; forward slices include the code whose execution depends on a changed branch or loop; hovers show whole doubles such as `2` without the `L` of integers
+- Slices keep calls of package functions that may change an object they are given: if flowR does not know whether a value is an environment (such as an R6 object), removing a plot of it may now keep the code, as it may affect what reads the value afterwards
+- Offer flowR's new linting rule `package-version`, which reports packages in versions its configuration excludes
+- VS Code for the Web: read the bundled base R signatures with flowR 2.17.25
+- Dependencies: no known vulnerabilities in `npm audit`
+
 # Version 0.8.9 (2026-12-06)
 - Update to flowR 2.17.21: run states say which cell an out-of-order cell used and which it gets top to bottom, cells moved after they ran are flagged, and stale cells say what their source provides
 - Next steps: once cells ran, each cell says what running it next means, safe, blocked (with what it needs and which cell provides it), stranding the notebook, or a rerun that unblocks others, in the cell status bar of Jupyter notebooks, the hover and text after the first line of each cell, and a "Next steps" section of the Notebook Cells view

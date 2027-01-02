@@ -36,9 +36,11 @@ for(i in 1:(n - 1)) product <- product * i
 		assert.ok(slice);
 		assert.deepEqual(slice.sliceElements.map(e => e.location), [
 			[1, 1, 1, 3], [1, 5, 1, 6], // line 1: sum <-
-			[6, 1, 6, 3], // line 6: for
-			[7, 3, 7, 5], [7, 7, 7, 8], [7, 10, 7, 12], [7, 14, 7, 14], [7, 18, 7, 18], // line 7: sum <- sum + +
-			[11, 1, 11, 3], [11, 13, 11, 15] // line 12: cat, sum
+			[6, 1, 6, 3], [6, 6, 6, 6], // line 6: for, i
+			[7, 3, 7, 5], [7, 7, 7, 8], [7, 10, 7, 12], [7, 14, 7, 14], [7, 16, 7, 16], [7, 18, 7, 18], [7, 20, 7, 20], // line 7: sum <- sum + i + w
+			[8, 3, 8, 9], [8, 11, 8, 12], [8, 14, 8, 20], [8, 22, 8, 22], [8, 24, 8, 24], // line 8: product <- product * i, as it runs under the same loop
+			[11, 1, 11, 3], [11, 13, 11, 15], // line 11: cat, sum
+			[12, 1, 12, 3], [12, 17, 12, 23] // line 12: cat, product
 		]);
 	});
 
